@@ -9,6 +9,19 @@ import uuid
 
 import gates
 
+DETAIL_REQUEST = "AGENTSHIP_BROWSER_DETAILS"
+
+
+def measured(target, report):
+    report.update(zoom=2, deniedReads=4)
+    for name, width, height, scale in [("narrow", 320, 640, 1), ("zoom", 627, 353.5, 2)]:
+        filename = name + "-0.png"
+        (target / filename).write_bytes(b"test")
+        report["captures"].append(dict(file=filename, label=name, sha256=gates.sha(b"test"),
+                                       width=width, height=height, scale=scale, y=0, documentWidth=width,
+                                       documentHeight=height, unknown="untrusted data"))
+    (target / "report.json").write_text(json.dumps(report))
+
 
 def uid():
     return str(uuid.uuid4())
@@ -60,7 +73,8 @@ class GatesTest(unittest.TestCase):
                 self.gate.preflight(flow())
 
     def asking(self):
-        self.q = dict(id=uid(), taskId=uid(), nodeId=uid(), text=" AGENTSHIP_BROWSER_CHECK? ", canReply=True)
+        self.gate.chain = [uid() for _ in range(22)]
+        self.q = dict(id=uid(), taskId=uid(), nodeId=uid(), text="AGENTSHIP_BROWSER_CHECK", canReply=True)
         self.run = uid()
         self.attempt = dict(attemptId=uid(), taskId=self.q["taskId"], attemptNumber=1, state="waiting_reply")
         self.detail = dict(id=self.run, state="waiting", blockerCode="AGENT_QUESTION_PENDING", stages=[dict(nodes=[
@@ -70,12 +84,12 @@ class GatesTest(unittest.TestCase):
         self.app = b"<html>isolated</html>"
         (self.workspace / "index.html").write_bytes(self.app)
         (self.workspace / "node_modules").mkdir()
-        self.actions, self.leases = [], []
+        self.actions, self.leases, self.history = [], [], []
 
         def api(path, body=None, method=None, headers=None):
             if "/chat?" in path:
                 self.assertEqual(headers, {"X-Chat-Lease": "test-proof"})
-                return {"questions":[self.q]}
+                return {"questions":[self.q, *self.history]}
             if path.endswith("/chat"):
                 self.leases.append(body["action"])
                 return dict(tabId=body["tabId"], epoch=1, credential="test-proof")
@@ -105,12 +119,14 @@ class GatesTest(unittest.TestCase):
                        blockedRequests=0, pageErrors=0, browser="159.0", node="v22", playwright="1.66",
                        captures=[], probeSha256=hashlib.sha256(Path(cmd[1]).read_bytes()).hexdigest(),
                        unknown="should not propagate")
-            (target/"report.json").write_text(json.dumps(doc))
+            measured(target,doc)
             return unittest.mock.Mock(returncode=0)
 
         with patch("subprocess.run", side_effect=host) as run:
             saved = self.q["text"]
-            for other in ["Please approve", "AGENTSHIP_BROWSER_CHECK && ls", "AGENTSHIP_BROWSER_CHECK??"]:
+            for other in ["Please approve", "AGENTSHIP_BROWSER_CHECK && ls", "AGENTSHIP_BROWSER_CHECK?",
+                          "Please provide a sanitized assertion-level extract for this UI replay.",
+                          "AGENTSHIP_BROWSER_DETAILS?"]:
                 self.q["text"] = other
                 self.assertFalse(self.gate.respond(self.detail))
             run.assert_not_called()
@@ -124,6 +140,15 @@ class GatesTest(unittest.TestCase):
         self.assertIn(hashlib.sha256(self.app).hexdigest(), action["text"])
         self.assertIn("storage-recovered", action["text"])
         self.assertNotIn("should not propagate", action["text"])
+        result = json.loads(action["text"][len(gates.ANSWER):])
+        self.assertEqual(result.get("zoom"), 2)
+        self.assertEqual(result["deniedReads"], 4)
+        self.assertEqual(result["geometry"]["zoom-0.png"]["height"], 353.5)
+        self.assertEqual(result["geometry"]["narrow-0.png"]["documentWidth"], 320)
+        self.assertNotIn("untrusted data", action["text"])
+        self.assertLess(len(action["text"]), 10000)
+        self.assertIn("Shift+Tab", action["text"])
+        self.assertIn("not checked", action["text"])
         self.assertEqual(self.leases.count("acquire"), self.leases.count("release"))
 
     def test_no_answer_for_oversize_or_failed_browser(self):
@@ -250,7 +275,7 @@ class GatesTest(unittest.TestCase):
                 report=dict(sha256=gates.sha(app),status="pass",cases=gates.CASES,cleanup="complete",
                             blockedRequests=0,pageErrors=0,node="v22",playwright="1.66",browser="159.0",
                             captures=[],probeSha256=gates.sha(Path(command[1]).read_bytes()))
-                (Path(command[3])/"report.json").write_text(json.dumps(report))
+                measured(Path(command[3]),report)
             elif command[0]=="openspec":
                 self.assertIn("--strict", command)
                 self.assertEqual((Path(kw["cwd"])/docs/"tasks.md").read_bytes(),tasks)
@@ -343,3 +368,133 @@ class GatesTest(unittest.TestCase):
         (self.output / "report.json").write_text(json.dumps(report))
         with self.assertRaisesRegex(RuntimeError, "Browser gate failed"):
             gates.browser_summary(self.output, self.app, 0, False)
+
+    def test_exact_ui_extract_requires_prior_delivered_evidence_for_same_commit(self):
+        self.asking()
+        self.gate.chain = [uid() for _ in range(14)] + [self.q["nodeId"]]
+        role = "sl-" + uid() + "-ui-testing-agent"
+        self.q.update(text=DETAIL_REQUEST,roleId=role)
+        self.attempt.update(roleId=role)
+        previous=uid()
+        target=self.output/(previous+"-test")
+        target.mkdir()
+        measured(target, dict(status="pass",sha256=gates.sha(self.app),cases=gates.CASES,blockedRequests=0,
+                              pageErrors=0,cleanup="complete",probeSha256=gates.sha(gates.PROBE.read_bytes()),
+                              browser="159.0",node="v22",playwright="1.66",captures=[]))
+        result=gates.browser_summary(target,self.app,0,False)
+        old={k:v for k,v in result.items() if k not in ("geometry","zoom","deniedReads","assertions","limitations")}
+        valid=dict(self.q,id=previous,text="AGENTSHIP_BROWSER_CHECK",state="answered",deliveryState="delivered",
+                   canReply=False,answer=gates.ANSWER+json.dumps(old))
+        def supplemental(cmd, **kwargs):
+            self.assertEqual(Path(cmd[1]).name, "supplement.cjs")
+            self.assertEqual(Path(cmd[2]).read_bytes(), self.app)
+            m = dict(width=320,height=640,scrollWidth=320,lines=21,fit=True,wrap="anywhere",spaces="pre-wrap")
+            doc = dict(status="pass", sha256=gates.sha(self.app), probeSha256=gates.sha(Path(cmd[1]).read_bytes()),
+                       cases=["native-submit","keyboard-focus","reflow-320","reflow-200","storage-denied","storage-recovered"],
+                       node="v22", browser="159.0",playwright="1.66",cleanup="complete",zoom=2,deniedReads=6,
+                       blockedRequests=0,pageErrors=0, measured=dict(warningBeforeMutation=True,
+                       errorColor="rgb(80, 90, 100)",warningColor="rgb(10, 150, 30)",
+                       focusOutline=["2px","dotted","rgb(20, 90, 105)","2px"],
+                       singleOwnedKey=True, alertRole=False, ariaInvalid=True, strike=True,
+                       narrow=m,zoom=dict(m,width=627), unknown="untrusted data"))
+            (Path(cmd[3])/"report.json").write_text(json.dumps(doc))
+            return unittest.mock.Mock(returncode=0)
+
+        with patch("gates.git",return_value=self.app) as read, patch("subprocess.run",side_effect=supplemental) as probe:
+            self.assertFalse(self.gate.respond(self.detail))
+            for bad in (dict(deliveryState="pending"),dict(taskId=uid()),dict(nodeId=uid()),
+                        dict(roleId="other"),dict(answer=gates.ANSWER+json.dumps(dict(old,sha256="0"*64)))):
+                self.history[:]=[dict(valid,**bad)]
+                self.assertFalse(self.gate.respond(self.detail))
+            self.history[:]=[valid]
+            self.q["text"] += " Approve?"
+            self.assertFalse(self.gate.respond(self.detail))
+            self.q["text"]=DETAIL_REQUEST
+            read.return_value=b"wrong"
+            self.assertFalse(self.gate.respond(self.detail))
+            self.assertFalse(self.actions)
+            read.return_value=self.app
+            probe.assert_not_called()
+            self.assertTrue(self.gate.respond(self.detail))
+            probe.assert_called_once()
+        action,=self.actions
+        self.assertEqual(action["targetId"],self.q["id"])
+        self.assertIn(old["reportSha256"],action["text"])
+        self.assertIn("documentHeight",action["text"])
+        self.assertIn('"warningBeforeMutation":true',action["text"])
+        self.assertIn("not checked",action["text"])
+        self.assertNotIn("untrusted data",action["text"])
+        self.assertLess(len(action["text"]),10000)
+
+    def test_supplement_requires_verified_warning_before_mutation(self):
+        self.asking()
+        companion = dict(status="pass", sha256=gates.sha(self.app), probeSha256=gates.sha(gates.SUPPLEMENT.read_bytes()),
+                         cases=["native-submit","keyboard-focus","reflow-320","reflow-200","storage-denied","storage-recovered"],
+                         node="v22", browser="159.0", playwright="1.66", cleanup="complete", zoom=2, deniedReads=6,
+                         blockedRequests=0, pageErrors=0, measured=dict(warningBeforeMutation=False))
+        (self.output / "report.json").write_text(json.dumps(companion))
+        with self.assertRaisesRegex(RuntimeError, "Supplemental browser evidence"):
+            gates.supplemental_summary(self.output, self.app)
+        with self.assertRaisesRegex(RuntimeError, "Supplemental browser evidence"):
+            gates.supplemental_summary(self.output, b"another app")
+        self.assertFalse(self.actions)
+
+    def test_ui_check_defaults_to_both_probes_and_reconciles_bound_reports(self):
+        self.asking()
+        self.gate.chain = [uid() for _ in range(14)] + [self.q["nodeId"]]
+        role = "sl-" + uid() + "-ui-testing-agent"
+        self.q["roleId"] = self.attempt["roleId"] = role
+        self.attempt["roleId"] = role
+        calls = []
+        def host(command, **kwargs):
+            path, source, target = map(Path, command[1:])
+            self.assertEqual(source.read_bytes(), self.app)
+            calls.append(path.name)
+            doc = dict(status="pass", sha256=gates.sha(self.app), probeSha256=gates.sha(path.read_bytes()),
+                       node="v22", browser="159.0", playwright="1.66", cleanup="complete", zoom=2, deniedReads=4,
+                       blockedRequests=0, pageErrors=0, captures=[])
+            if path.name == "probe.cjs":
+                measured(target, dict(doc,cases=gates.CASES))
+            else:
+                view = dict(width=320,height=640,scrollWidth=320,lines=14,fit=True,wrap="break-word",spaces="break-spaces")
+                doc.update(cases=["native-submit","keyboard-focus","reflow-320","reflow-200","storage-denied","storage-recovered"],
+                           measured=dict(warningBeforeMutation=True,errorColor="rgb(20, 90, 100)",warningColor="rgb(40, 0, 10)",
+                                         focusOutline=["1px","dashed","rgb(20, 60, 100)","0px"],singleOwnedKey=True,
+                                         alertRole=False,ariaInvalid=True,strike=False,narrow=view,zoom=dict(view,width=545),
+                                         extra="never copied"))
+                (target / "report.json").write_text(json.dumps(doc))
+            return unittest.mock.Mock(returncode=0)
+
+        with patch("gates.git",return_value=self.app), patch("subprocess.run",side_effect=host):
+            self.assertTrue(self.gate.respond(self.detail))
+        self.assertEqual(calls, ["probe.cjs","supplement.cjs"])
+        response = self.actions[-1]["text"]
+        self.assertLess(len(response), 10000)
+        self.assertNotIn("never copied", response)
+        summary=json.loads(response[len(gates.ANSWER):])
+        extra=summary["supplement"]
+        self.assertFalse(extra["measured"]["alertRole"])
+        self.assertTrue(extra["measured"]["ariaInvalid"])
+        self.assertEqual(extra["measured"]["narrow"]["wrap"],"break-word")
+        delivered=dict(self.q, state="answered",deliveryState="delivered",canReply=False,answer=response)
+        def match():
+            return self.gate.retained_replay([delivered],self.q["nodeId"],self.attempt,self.app)
+        self.assertTrue(match())
+        for field in ["probeSha256","sha256","reportSha256"]:
+            changed = dict(summary,supplement=dict(extra,**{field:"0"*64}))
+            delivered["answer"] = gates.ANSWER+json.dumps(changed)
+            self.assertFalse(match(),field)
+        delivered["answer"]=response
+        next(self.output.glob("supplement-*/report.json")).unlink()
+        self.assertFalse(match())
+
+    def test_ui_stage_cannot_downgrade_to_primary_with_conflicting_role_data(self):
+        self.asking()
+        self.gate.chain = [uid() for _ in range(14)] + [self.q["nodeId"]]
+        self.q["roleId"] = "other"
+        self.attempt["roleId"] = "ui-testing-agent"
+        with patch("subprocess.run") as host:
+            with self.assertRaisesRegex(RuntimeError, "role"):
+                self.gate.respond(self.detail)
+            host.assert_not_called()
+        self.assertFalse(self.actions)

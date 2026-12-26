@@ -48,7 +48,8 @@ AgentShip names the new repository `<owner>/agentship-<requirementId>`. The supe
 ## Evidence and recovery
 
 * `status.json` records the latest state. The dashboard displays the original workflow and task progress.
-* A role can request measured evidence by asking exactly `AGENTSHIP_BROWSER_CHECK`. A trusted host probe runs offline on the matching HTML. Only verified measurements are returned to the role. A failed implementation probe may return bounded failure evidence to its owner for repair. Unknown questions remain open.
+* A role can request measured evidence by asking exactly `AGENTSHIP_BROWSER_CHECK`. A trusted host probe runs offline on the matching HTML. A failed implementation probe may return bounded failure evidence to its owner for repair. Unknown questions remain open.
+* The independent UI step also runs a companion probe that verifies native input and deletion behavior, focus, layout, storage access restoration before mutation and the subsequent save. It measures actual colors, outlines and dimensions in the rendered page. The UI owner can ask `AGENTSHIP_BROWSER_DETAILS` after a matching delivered replay. Only measured evidence from that task and candidate is supplied. Human accessibility certification remains outside this profile.
 * The verifier checks report hashes, commit ancestry, distinct real Codex threads, the final convergence decision, completed tasks and strict OpenSpec validation. It requires matching Implementation and UI evidence, then runs the browser checks again. Read-only agents retain their reports in the exported `reports` directory.
 * `workflow.json` captures the verified candidate. Check `git/delivery.json` for the separate promotion result, final commit IDs and any PR links. A completed end node alone does not imply a Git merge.
 
@@ -64,7 +65,11 @@ Check the reported reason before resuming. If the worker is offline, the same st
 
 ```powershell
 python -m unittest discover -s scripts/agentship_delivery -p 'test_*.py'
-node --test scripts/agentship_delivery/browser/probe.test.cjs
+node --test scripts/agentship_delivery/browser/probe.test.cjs scripts/agentship_delivery/browser/supplement.test.cjs
 ```
 
-The Python suite uses disposable Git repositories and mock hosted responses. The browser suite exercises real Edge with synthetic fixtures. Neither suite pushes to GitHub.
+The Python suite uses disposable Git repositories and mock hosted responses.
+The browser suite exercises real Edge with synthetic fixtures. Set
+`AGENTSHIP_UI_FIXTURE` to the absolute path of an approved offline task list
+`index.html` to include the optional live-candidate test. Neither suite pushes
+to GitHub.

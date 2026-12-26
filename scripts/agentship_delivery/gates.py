@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -13,11 +14,46 @@ import uuid
 
 
 PROBE = Path(__file__).resolve().parent / "browser" / "probe.cjs"
+SUPPLEMENT = PROBE.with_name("supplement.cjs")
 MAX_APP = 512 * 1024
 CHANGE = "offline-task-list"
 CASES = ("empty-list blank-input literal-add duplicate-toggle reload-complete reopen reload-reopen "
          "delete reload-delete keyboard narrow-layout zoom-200 storage-denied storage-recovered").split()
 ANSWER = "AGENTSHIP_BROWSER_RESULT "
+CHECK_REQUEST = "AGENTSHIP_BROWSER_CHECK"
+DETAIL_REQUEST = "AGENTSHIP_BROWSER_DETAILS"
+ASSERTIONS = {
+    "every list checkpoint": "Exact ordered row count, visible textContent with no child elements, checkbox state, "
+        "visible #remaining and #completed-count each containing only one number matching the expected unfinished "
+        "and completed totals. Feedback tests use visible and nonempty trimmed innerText.",
+    "empty-list": "Visible input, no rows and both counts zero.",
+    "blank-input": "Three spaces via input Enter and submit button click. Each returns input focus, no rows, "
+        "zero totals, visible nonblank #input-error.",
+    "literal-add": "Add click trims outer spaces, keeps literal markup and internal double spaces. One row, "
+        "input cleared and refocused, error no longer visibly nonblank.",
+    "duplicate-toggle": "Enter adds identical text and another task. Input cleared and refocused. "
+        "Only second duplicate checked by click, counts remaining/completed 3/0 to 2/1.",
+    "reload-complete/reopen/reload-reopen": "Reload preserves 2/1. Click second checkbox to reopen, "
+        "3/0 persists on next reload.",
+    "delete/reload-delete": "Complete first by click, delete it by click, remaining two rows 2/0 retained on "
+        "reload. Each normal reload checks no visible nonblank storage warning.",
+    "keyboard": "Enter on focused Add creates one row, focus returns to input. Tab and Shift+Tab through input, Add "
+        "and all three checkbox/delete pairs, Space toggles first twice retaining focus. Enter on middle Delete "
+        "focuses next Delete, Space deletes last and focuses previous Delete, Enter deletes sole row and focuses "
+        "input. Rows and totals checked after each. Focus checks activeElement, :focus-visible, nonzero visible "
+        "outline style and width, color not transparent black, horizontal control bounds inside viewport.",
+    "narrow-layout/zoom-200": "256 unbroken characters via Enter at 320x640, then native tabs.setZoom/getZoom 2 "
+        "with half-width and doubled DPR, reset to 1. List and totals 1/0, document width <= viewport, continuous "
+        "vertical coverage. Geometry in CSS px, y scroll offset, scale DPR, width/height from PNG divided by DPR.",
+    "storage-denied": "Throwing localStorage getter before reload. Empty, 0/0 and visible nonblank #storage-status. "
+        "Two adds and toggle first yield 1/1, delete last yields 0/1. Warning checked after deletion BEFORE restoring "
+        "native descriptor. Denied getter count positive.",
+    "storage-recovered": "After restoration next Enter add yields 1/1, no visible nonblank warning. Both rows, "
+        "check states, totals and warning absence confirmed again after reload."
+}
+LIMITATIONS = ("Primary probe only: warning after descriptor restore and before the next mutation was not checked. "
+               "No exact message wording, native event counts, storage payload, contrast, screen reader or human "
+               "review. No individual glyph/outline clipping assertion or proof beyond the listed observations.")
 
 
 def require(condition, message):
@@ -29,8 +65,9 @@ def nodes(record):
     return [node for stage in record["stages"] for node in stage["nodes"]]
 
 
-def browser_request(question):
-    return question["text"].strip().removesuffix("?").strip() == "AGENTSHIP_BROWSER_CHECK"
+def historical_request(question):
+    # Older supervisors also accepted a question mark on the primary command.
+    return question["text"].strip().removesuffix("?").strip() == CHECK_REQUEST
 
 
 def executable(name):
@@ -102,12 +139,84 @@ def browser_summary(target, app, exit_code, allow_failure):
     evidence["command"] = "node scripts/agentship_delivery/browser/probe.cjs <isolated-index.html> <output>"
     evidence["context"] = "Offline Edge, fresh disposable profile, local file, automated checks only, no human review."
     evidence["exitCode"] = exit_code
+    if not exit_code:
+        require(report.get("zoom") == 2 and type(report.get("deniedReads")) is int
+                and 0 < report["deniedReads"] < 10**9, failure)
+        geometry = {}
+        for shot in report["captures"]:
+            fields = {k: shot[k] for k in ("y", "width", "height", "scale", "documentHeight", "documentWidth")}
+            require(re.fullmatch(r"(?:zoom|narrow)-\d{1,2}\.png", shot["file"]) and
+                    all(type(v) in (int, float) and math.isfinite(v) and 0 <= v < 10**8 for v in fields.values()),
+                    failure)
+            geometry[shot["file"]] = fields
+        require(any(k.startswith("narrow-") and v["width"] == 320 for k, v in geometry.items())
+                and any(k.startswith("zoom-") for k in geometry), failure)
+        evidence.update(zoom=2, deniedReads=report["deniedReads"], geometry=geometry,
+                        assertions=ASSERTIONS, limitations=LIMITATIONS)
     return evidence
 
 
 def git(source, *args):
     return checked(["git", "-c", "core.longpaths=true", "-c", "core.fsmonitor=false", *args],
                    source, "Git could not verify the candidate or parent commit.")
+
+
+def color(value):
+    """Only forward bounded numeric computed colors, never arbitrary page strings."""
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"(?:(?:rgba?|oklch|oklab|lch|lab)\(|color\((?:srgb|display-p3) )[0-9e.,% +/\-]{3,96}\)", value))
+
+
+def supplemental_summary(target, app):
+    raw = read_file(target / "report.json", 32_768)
+    report = json.loads(raw)
+    failure = "Supplemental browser evidence is incomplete."
+    cases = ["native-submit", "keyboard-focus", "reflow-320", "reflow-200", "storage-denied", "storage-recovered"]
+    require(report["sha256"] == sha(app) and report["probeSha256"] == sha(SUPPLEMENT.read_bytes())
+            and report["cases"] == cases and report["status"] == "pass" and report["cleanup"] == "complete"
+            and report["blockedRequests"] == report["pageErrors"] == 0 and report["zoom"] == 2
+            and type(report["deniedReads"]) is int and 0 < report["deniedReads"] < 10**9, failure)
+    summary = {k: report[k] for k in ("sha256", "probeSha256", "cases", "status", "cleanup", "blockedRequests",
+                                     "pageErrors", "zoom", "deniedReads", "browser", "playwright", "node")}
+    for version in ("node", "browser", "playwright"):
+        require(re.fullmatch(r"v?[0-9.]{1,40}", summary[version]), failure)
+    data = report["measured"]
+    require(data.get("warningBeforeMutation") is True and data.get("singleOwnedKey") is True
+            and all(type(data.get(k)) is bool for k in ("alertRole", "ariaInvalid", "strike"))
+            and color(data.get("errorColor")) and color(data.get("warningColor")), failure)
+    outline = data["focusOutline"]
+    require(len(outline) == 4 and color(outline[2])
+            and outline[1] in {"solid", "dotted", "dashed", "double", "auto", "inset", "outset", "ridge", "groove"}
+            and all(re.fullmatch(r"-?\d{1,6}(?:\.\d{1,8})?px", v) for v in (outline[0], outline[3])), failure)
+    facts = {k: data[k] for k in ("warningBeforeMutation", "errorColor", "warningColor", "focusOutline",
+                                   "singleOwnedKey", "alertRole", "ariaInvalid", "strike")}
+    for label in ("narrow", "zoom"):
+        line = data[label]
+        size = {k: line[k] for k in ("width", "height", "scrollWidth", "lines")}
+        require(all(type(v) is int and 0 < v < 10**8 for v in size.values())
+                and size["lines"] > 1 and size["scrollWidth"] <= size["width"]
+                and line["fit"] is True and line["wrap"] in {"anywhere", "break-word", "normal"}
+                and line["spaces"] in {"pre-wrap", "break-spaces", "pre", "preserve wrap", "normal"}, failure)
+        facts[label] = dict(size, fit=True, wrap=line["wrap"], spaces=line["spaces"])
+    require(facts["narrow"]["width"] == 320, failure)
+    summary.update(measured=facts, reportSha256=sha(raw), exitCode=0,
+                   command="node scripts/agentship_delivery/browser/supplement.cjs <isolated-index.html> <output>",
+                   assertions="Separate offline Edge replay, identical page SHA. Same row, feedback, focus and "
+                   "two visible total assertions as the primary probe. Enter and Add click each reject empty and "
+                   "three spaces with visible feedback and no writes. Correction clears the error. A saves "
+                   "once per route. Literal internal double space preserved in innerText. First duplicate toggled "
+                   "then reopened across reloads with zero reload writes. Keyboard A/B/C, Enter on Add for B. "
+                   "Tab/Shift+Tab all controls, Space retains B checkbox focus, delete B -> C "
+                   "Delete, reload A/C (2,0), Space deletes C -> A Delete, Enter deletes A -> input. Outline array "
+                   "measured on input (width, style, color, offset). alertRole, ariaInvalid and strike are measured "
+                   "booleans, not pass requirements. 256 uppercase A characters wrap over measured lines, text fits its box and "
+                   "line fragments and enabled controls fit viewport horizontally, Tab checks Add, checkbox and "
+                   "Delete at 320 and native 200%. Throwing storage getter, warning visible through add A/B, "
+                   "complete/reopen A and delete B. Totals remaining/completed 0/0,1/0,2/0,1/1,2/0,1/0. "
+                   "After restoring getter BEFORE next mutation, warning still visible with A incomplete, key "
+                   "absent and zero writes. Add C saves once, warning clears, A:false,C:false 2/0 persisted "
+                   "and reloaded without warning or reload writes.")
+    return summary
 
 
 def revision(value):
@@ -171,8 +280,9 @@ class DeliveryGates:
                 "Set PLAYWRIGHT_CORE_PATH to the trusted playwright-core module directory.")
         self.node = executable("node")
         self.openspec = executable("openspec.cmd" if os.name == "nt" else "openspec")
-        require(PROBE.is_file(), "The delivery browser probe is missing.")
-        checked([self.node, "--check", str(PROBE)], PROBE.parent, "Cannot parse the browser probe.")
+        for probe in (PROBE, SUPPLEMENT):
+            require(probe.is_file(), f"Missing delivery probe {probe.name}.")
+            checked([self.node, "--check", str(probe)], probe.parent, f"Cannot parse {probe.name}.")
         checked([self.openspec, "--version"], PROBE.parent, "Cannot run the OpenSpec CLI.")
         if os.name == "nt":
             require(any((Path(os.environ.get(root, "")) / "Microsoft/Edge/Application/msedge.exe").is_file()
@@ -207,6 +317,55 @@ class DeliveryGates:
                                     timeout=120, env=tool_env(), stdin=subprocess.DEVNULL, capture_output=True)
         return browser_summary(target, app, result.returncode, allow_failure)
 
+    def supplement(self, app, key):
+        target = Path(tempfile.mkdtemp(prefix="supplement-" + key + "-", dir=self.output))
+        with tempfile.TemporaryDirectory() as scratch:
+            page = Path(scratch) / "index.html"
+            page.write_bytes(app)
+            checked([self.node, str(SUPPLEMENT), str(page), str(target)], PROBE.parent,
+                    f"Supplemental browser gate failed. See {target.name}/report.json.", timeout=120)
+        return supplemental_summary(target, app)
+
+    def retained_replay(self, questions, node_id, task, app):
+        for q in questions:
+            if (q.get("state") != "answered" or q.get("deliveryState") != "delivered" or not historical_request(q)
+                    or q["nodeId"] != node_id or q["taskId"] != task["taskId"] or q["roleId"] != task["roleId"]
+                    or not q["answer"].startswith(ANSWER)):
+                continue
+            reply = json.loads(q["answer"][len(ANSWER):])
+            if reply.get("status") != "pass" or reply.get("sha256") != sha(app):
+                continue
+            for folder in self.output.glob(identifier(q["id"]) + "-*"):
+                report = folder / "report.json"
+                if (folder.resolve() != folder or not report.is_file()
+                        or sha(read_file(report, 32_768)) != reply.get("reportSha256")):
+                    continue
+                full = browser_summary(folder, app, 0, False)
+                legacy = {k: v for k, v in full.items()
+                          if k not in ("geometry", "zoom", "deniedReads", "assertions", "limitations")}
+                primary = {k: v for k, v in reply.items() if k != "supplement"}
+                if primary not in (legacy, full):
+                    continue
+                link = dict(questionId=q["id"], report=folder.name + "/report.json", sha256=reply["reportSha256"])
+                if "supplement" in reply:
+                    extra = self.retained_supplement(q["id"], app, reply["supplement"])
+                    if extra is None:
+                        continue
+                    link["supplement"] = extra
+                return full, link
+        return None
+
+    def retained_supplement(self, key, app, response):
+        if not isinstance(response, dict) or response.get("sha256") != sha(app):
+            return None
+        for folder in self.output.glob("supplement-" + identifier(key) + "-*"):
+            report = folder / "report.json"
+            if (folder.resolve() == folder and report.is_file()
+                    and sha(read_file(report, 32_768)) == response.get("reportSha256")
+                    and supplemental_summary(folder, app) == response):
+                return dict(report=folder.name + "/report.json", sha256=response["reportSha256"])
+        return None
+
     def respond(self, detail):
         if detail["state"] != "waiting" or detail.get("blockerCode") != "AGENT_QUESTION_PENDING":
             return False
@@ -217,7 +376,8 @@ class DeliveryGates:
             if len(pending) != 1:
                 return False
             question = pending[0]
-            if not browser_request(question):
+            command = question["text"].strip()
+            if command not in (CHECK_REQUEST, DETAIL_REQUEST):
                 return False
             key = identifier(question["id"])
             if key in self.answered:
@@ -228,14 +388,31 @@ class DeliveryGates:
             history = self.api(path + "/attempts?taskId=" + task + "&pageSize=100")
             attempt, = [a for a in history["items"] if a["taskId"] == task and a["state"] == "waiting_reply"
                         and a["attemptNumber"] == current["attemptNumber"]]
-            page = self.workspace(run, task, attempt["attemptId"]) / "index.html"
+            workspace = self.workspace(run, task, attempt["attemptId"])
+            page = workspace / "index.html"
             app = read_file(page)
             repairs = self.output / ("repairs-" + task)
             role = current.get("roleId", "")
             allow_failure = ((role == "implementation-agent" or role.endswith("-implementation-agent"))
                              and question["nodeId"] == self.chain[9]
                              and len(list(repairs.glob("*.json"))) < 3)
-            evidence = self.browser(app, key, allow_failure)
+            ui = question["nodeId"] in self.chain[14:15]
+            ui_role = role == "ui-testing-agent" or role.endswith("-ui-testing-agent")
+            require(ui == ui_role and (not ui or question.get("roleId") == role),
+                    "UI role does not match the active workflow task.")
+            if ui and git(workspace, "cat-file", "blob", "HEAD:index.html") != app:
+                return False
+            if command == DETAIL_REQUEST:
+                if not ui:
+                    return False
+                prior = self.retained_replay(questions, question["nodeId"], current, app)
+                if prior is None:
+                    return False
+                evidence, _ = prior
+            else:
+                evidence = self.browser(app, key, allow_failure)
+            if ui:
+                evidence["supplement"] = self.supplement(app, key)
             require(read_file(page) == app, "Page changed during the browser check.")
             text = ANSWER + json.dumps(evidence, separators=(",", ":"))
             require(len(text) <= 10_000, "Browser evidence exceeds the chat limit.")
@@ -310,32 +487,14 @@ class DeliveryGates:
     def reconcile_replays(self, detail, app):
         """Bind each required reply to a delivered question and the retained host report."""
         with self.chat("/runs/" + identifier(detail["id"])) as (_, questions):
-            delivered = [q for q in questions if q["state"] == "answered"
-                         and q.get("deliveryState") == "delivered" and browser_request(q)]
+            delivered = [q for q in questions if q["state"] == "answered"]
         evidence = {}
         for index, role in [(9, "implementation-agent"), (14, "ui-testing-agent")]:
             node = nodes(detail)[index]
             task = node["tasks"][0]
-            for q in delivered:
-                if (q["nodeId"] != node["nodeId"] or q["taskId"] != task["taskId"]
-                        or q["roleId"] != task["roleId"] or not q["roleId"].endswith(role)
-                        or not q["answer"].startswith(ANSWER)):
-                    continue
-                reply = json.loads(q["answer"][len(ANSWER):])
-                if reply.get("status") != "pass" or reply.get("sha256") != sha(app):
-                    continue
-                for folder in self.output.glob(identifier(q["id"]) + "-*"):
-                    report = folder / "report.json"
-                    if (folder.resolve() != folder or not report.is_file()
-                            or sha(read_file(report, 32_768)) != reply.get("reportSha256")):
-                        continue
-                    if browser_summary(folder, app, 0, False) == reply:
-                        evidence[role] = dict(questionId=q["id"], report=folder.name + "/report.json",
-                                              sha256=reply["reportSha256"])
-                        break
-                if role in evidence:
-                    break
-            require(role in evidence, f"Missing matching delivered browser replay for {role}.")
+            replay = self.retained_replay(delivered, node["nodeId"], task, app)
+            require(task["roleId"].endswith(role) and replay, f"Missing matching delivered browser replay for {role}.")
+            _, evidence[role] = replay
         return evidence
 
     def finish(self, detail):
