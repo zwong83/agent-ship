@@ -370,9 +370,15 @@ class GatesTest(unittest.TestCase):
             gates.browser_summary(self.output, self.app, 0, False)
 
     def test_exact_ui_extract_requires_prior_delivered_evidence_for_same_commit(self):
+        self.assert_detail_replay("ui-testing-agent", 14)
+
+    def test_implementation_details_before_commit_require_prior_evidence_for_exact_bytes(self):
+        self.assert_detail_replay("implementation-agent", 9)
+
+    def assert_detail_replay(self, role_name, index):
         self.asking()
-        self.gate.chain = [uid() for _ in range(14)] + [self.q["nodeId"]]
-        role = "sl-" + uid() + "-ui-testing-agent"
+        self.gate.chain[index] = self.q["nodeId"]
+        role = "sl-" + uid() + "-" + role_name
         self.q.update(text=DETAIL_REQUEST,roleId=role)
         self.attempt.update(roleId=role)
         previous=uid()
@@ -410,13 +416,27 @@ class GatesTest(unittest.TestCase):
             self.q["text"] += " Approve?"
             self.assertFalse(self.gate.respond(self.detail))
             self.q["text"]=DETAIL_REQUEST
-            read.return_value=b"wrong"
-            self.assertFalse(self.gate.respond(self.detail))
+            if index == 14:
+                read.return_value=b"wrong"
+                self.assertFalse(self.gate.respond(self.detail))
+            else:
+                self.q["roleId"] = "other"
+                self.assertFalse(self.gate.respond(self.detail))
+                self.q["roleId"] = role
+                (self.workspace / "index.html").write_bytes(b"changed")
+                self.assertFalse(self.gate.respond(self.detail))
+                (self.workspace / "index.html").write_bytes(self.app)
+                self.gate.chain[9] = uid()
+                self.assertFalse(self.gate.respond(self.detail))
+                self.gate.chain[9] = self.q["nodeId"]
             self.assertFalse(self.actions)
             read.return_value=self.app
             probe.assert_not_called()
             self.assertTrue(self.gate.respond(self.detail))
             probe.assert_called_once()
+            if index == 9:
+                read.assert_not_called()
+            self.assertTrue(self.gate.retained_replay(self.history, self.q["nodeId"], self.attempt, self.app))
         action,=self.actions
         self.assertEqual(action["targetId"],self.q["id"])
         self.assertIn(old["reportSha256"],action["text"])

@@ -393,9 +393,9 @@ class DeliveryGates:
             app = read_file(page)
             repairs = self.output / ("repairs-" + task)
             role = current.get("roleId", "")
-            allow_failure = ((role == "implementation-agent" or role.endswith("-implementation-agent"))
-                             and question["nodeId"] == self.chain[9]
-                             and len(list(repairs.glob("*.json"))) < 3)
+            implementation = ((role == "implementation-agent" or role.endswith("-implementation-agent"))
+                              and question["nodeId"] == self.chain[9])
+            allow_failure = implementation and len(list(repairs.glob("*.json"))) < 3
             ui = question["nodeId"] in self.chain[14:15]
             ui_role = role == "ui-testing-agent" or role.endswith("-ui-testing-agent")
             require(ui == ui_role and (not ui or question.get("roleId") == role),
@@ -403,7 +403,9 @@ class DeliveryGates:
             if ui and git(workspace, "cat-file", "blob", "HEAD:index.html") != app:
                 return False
             if command == DETAIL_REQUEST:
-                if not ui:
+                # Implementation can request measurements before its first commit. The
+                # delivered primary report must match these exact working-tree bytes.
+                if not ui and not (implementation and question.get("roleId") == role):
                     return False
                 prior = self.retained_replay(questions, question["nodeId"], current, app)
                 if prior is None:
@@ -411,7 +413,7 @@ class DeliveryGates:
                 evidence, _ = prior
             else:
                 evidence = self.browser(app, key, allow_failure)
-            if ui:
+            if ui or command == DETAIL_REQUEST:
                 evidence["supplement"] = self.supplement(app, key)
             require(read_file(page) == app, "Page changed during the browser check.")
             text = ANSWER + json.dumps(evidence, separators=(",", ":"))
