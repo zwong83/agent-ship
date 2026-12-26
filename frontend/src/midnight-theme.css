@@ -1,0 +1,353 @@
+/* Reference palette: midnight navy, cyan controls and color-coded instrumentation.
+   Loaded after feature styles; component geometry and status semantics stay local. */
+:root {
+  --paper: #080d19;
+  --card: #0d1525;
+  --ink: #e6edf7;
+  --dim: #a1b0c6;
+  --line: #293d55;
+  --brand: #53dce9;
+  --blue: #8aaeff;
+  --good: #68dfb0;
+  --violet: #b6a0fa;
+  --amber: #edc477;
+  --danger: #ff96ad;
+  --area: var(--brand);
+  --accent: var(--brand);
+  --control-border: #55748f;
+  --panel-edge: #31546b;
+  --cyan-wash: #53dce914;
+  --violet-wash: #b6a0fa12;
+  --selected-fill: #102c3f;
+  --control-fill: linear-gradient(135deg, #16243a, #101b2d);
+  --surface-fill: linear-gradient(135deg, #111b2d, #0b1220 75%);
+  --surface-border: var(--panel-edge);
+  --surface-shadow: inset 0 1px #87c8ff0c, 0 12px 30px #0003;
+  --control-shadow: inset 0 1px #b6dcff12, 0 3px 8px #0003;
+}
+
+.futuristic-shell {
+  --neon: var(--brand);
+  --electric: var(--blue);
+  --surface-fill: linear-gradient(135deg, #111b2d, #0b1220 75%);
+  --surface-border: var(--panel-edge);
+  --surface-shadow: inset 0 1px #87c8ff0c, 0 12px 30px #0003;
+  --control-fill: linear-gradient(135deg, #16243a, #101b2d);
+  --control-shadow: inset 0 1px #b6dcff12, 0 3px 8px #0003;
+}
+
+/* Broad light sources stay behind content so text never sits on a bright glow. */
+.ambient-field { background: var(--paper); }
+.ambient-field i { background: radial-gradient(ellipse, #24bddb14, transparent 65%); }
+.ambient-field i:nth-child(2) { background: radial-gradient(ellipse, #9c73dd18, transparent 65%); left: 45%; }
+.ambient-field > span { background-image: radial-gradient(#71a8d018 1px, transparent 1px); }
+.command-navigation, .futuristic-shell .sidebar {
+  background: linear-gradient(110deg, #0e1b2df5, #090e1bf5 65%, #15152af5);
+  border-color: var(--panel-edge);
+  box-shadow: 0 5px 24px #0004;
+}
+.futuristic-shell .topbar { background: #080f1dcc; border-color: var(--line); }
+[data-area=dashboard], [data-area=requirements] { --area: var(--brand); }
+[data-area=flows] { --area: var(--blue); }
+[data-area=agents], [data-area=repair] { --area: var(--violet); }
+[data-area=devices] { --area: var(--amber); }
+[data-area=runs] { --area: var(--good); }
+.command-shell, .nav button { --accent: var(--area); }
+.futuristic-shell .nav button { color: var(--dim); }
+.nav button :is(.config-icon, .nav-symbol), .futuristic-shell .topbar strong { color: var(--area); }
+.futuristic-shell .nav button:hover { color: var(--ink); background: #15243a; }
+.futuristic-shell .nav button[aria-current] {
+  color: var(--area); background: color-mix(in srgb, var(--area) 12%, var(--card));
+  border-color: color-mix(in srgb, var(--area) 45%, transparent);
+  box-shadow: inset 0 -2px var(--area);
+}
+.signal-dot, .scope-led { background: var(--brand); box-shadow: 0 0 8px #53dce94d; }
+.futuristic-shell :is(.eyebrow, .auth-kicker) { color: var(--accent); }
+
+/* Shared panels cover auth, configuration, devices, workflow editing and runs. */
+.futuristic-shell :is(.panel, .dashboard-board, .dashboard-requirement, .mast,
+  .workspace-welcome, .flow-editor, .flow-inspector, .flow-map-shell, .launch-summary,
+  .device-card, .run-card, .run-git, .run-facts > div, .run-chat, .chat-panel, .dashboard-empty,
+  .agent-config-card, .flow-stage, .inspector-section, .node-settings-heading),
+.auth.futuristic-shell :is(.auth-intro, .auth-form),
+.fleet-dashboard :is(.fleet-space, .earth-empty), .auth-message-stack {
+  color: var(--ink); background: var(--surface-fill); border-color: var(--panel-edge);
+  box-shadow: var(--surface-shadow);
+}
+.futuristic-shell :is(.mast, .mission-hero, .dashboard-hero),
+.auth.futuristic-shell .auth-intro {
+  background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--accent) 12%, transparent), transparent 55%),
+    radial-gradient(ellipse at 100% 0, var(--violet-wash), transparent 65%), var(--surface-fill);
+  border-color: var(--panel-edge); box-shadow: var(--surface-shadow);
+}
+.futuristic-shell :is(.mission-hero, .dashboard-hero, .ship-dialog)::after { opacity: .25; }
+.futuristic-shell :is(.mission-hero, .dashboard-hero)::before {
+  background-image: linear-gradient(#53dce907 1px, transparent 1px), linear-gradient(90deg, #53dce907 1px, transparent 1px);
+}
+.futuristic-shell :is(.mission-hero h1 span, .dashboard-hero h1 span, .launch-rail h2 span),
+.auth .auth-story h1 span { color: var(--brand); text-shadow: 0 0 24px #53dce926; }
+.auth .auth-form::before {
+  background: linear-gradient(90deg, transparent, var(--brand), var(--violet), transparent);
+  box-shadow: 0 0 12px #53dce920;
+}
+.futuristic-shell :is(.flow-stage-header, .workspace-guide, .launch-rail, .editor-view-switch),
+.spatial-workflow-map .flow-map-heading { background: #101a2d; border-color: var(--line); box-shadow: none; }
+.futuristic-shell :is(.ship-dialog, .flow-confirm) { background: var(--surface-fill); border-color: var(--control-border); box-shadow: 0 24px 80px #000b; }
+.futuristic-shell .ship-dialog::backdrop { background: #030610cc; }
+.futuristic-shell .launch-dialog-main footer { background: #0b1220f5; border-color: var(--line); }
+.auth .password-checklist, .map-state-legend, .orbit-legend { background: #080f1d; border-color: var(--line); }
+
+/* Cyan actions, legible neutral controls and a single visible focus color. */
+button { background: var(--control-fill); color: var(--ink); border-color: var(--control-border); }
+.futuristic-shell :is(button.ghost, .item, .flow-add-node, .flow-toolbar button, .flow-savebar button),
+.select-trigger { background: var(--control-fill); color: var(--ink); border-color: var(--control-border); box-shadow: var(--control-shadow); }
+.futuristic-shell :is(button.ghost, .item, .flow-add-node):hover:not(:disabled), .select-trigger:hover:not(:disabled) {
+  background: #1a2d45; border-color: var(--brand);
+}
+button.accent, .futuristic-shell button.accent {
+  background: linear-gradient(120deg, #53dce9, #8be5f2); color: #071522; border-color: #91edf5;
+  box-shadow: 0 0 18px #53dce91c, inset 0 1px #ffffff4d;
+}
+button.accent:hover, .futuristic-shell button.accent:not(:disabled):hover {
+  background: linear-gradient(120deg, #80e6ef, #b3f2fa); border-color: #c0f7ff;
+  box-shadow: 0 0 24px #53dce933;
+}
+.futuristic-shell button.accent:not(:disabled)::after { opacity: .3; }
+.futuristic-shell :is(input:not([type=checkbox]):not([type=hidden]), textarea), .select-search input {
+  color: var(--ink); background: #091221; border-color: var(--control-border); box-shadow: inset 0 2px 5px #0003;
+}
+.futuristic-shell :is(input, textarea)::placeholder, .select-search input::placeholder { color: #91a4be; }
+.futuristic-shell :is(input:not([type=checkbox]):not([type=hidden]), textarea):focus, .select-search input:focus {
+  border-color: var(--brand); box-shadow: 0 0 0 3px var(--cyan-wash);
+}
+:focus-visible { outline-color: var(--brand); }
+::selection { background: #53dce940; color: #fff; }
+.select-popover { background: #0e192b; border-color: var(--control-border); box-shadow: 0 18px 50px #0009, 0 0 20px #53dce910; }
+.select-trigger > svg, .select-option[aria-selected=true] { color: var(--brand); stroke: var(--brand); }
+.select-trigger[aria-expanded=true], .select-option[aria-selected=true] {
+  background: var(--selected-fill); border-color: var(--brand); box-shadow: inset 3px 0 var(--brand);
+}
+.select-option.active, .select-option:hover:not([aria-disabled=true]) { background: #20314a; border-color: #6d8caa; }
+.select-search, .select-footer { border-color: var(--line); }
+.select-footer { color: var(--dim); }
+.select-options, .execution-scroll { scrollbar-color: #52728f #091221; }
+
+/* Agent library and editor details share the same inset surfaces. */
+.futuristic-shell .config-search.search-row { background: #0c1728; border-color: var(--control-border); box-shadow: inset 0 1px #b6dcff12; }
+.futuristic-shell .config-search:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px var(--cyan-wash); }
+.futuristic-shell .config-search.search-row input[type=search] { background: transparent; color: var(--ink); box-shadow: none; }
+.futuristic-shell .config-search svg { stroke: var(--area); }
+.config-search::before, .config-search::after { background: linear-gradient(90deg, transparent, var(--area), transparent); box-shadow: none; }
+.search-live i { background: var(--good); box-shadow: 0 0 7px #68dfb044; }
+.agent-field-help, .agent-config-card header p, .agent-skill-note p,
+.local-skill-preview p, .local-skill-preview > span { color: var(--dim); }
+.editor-view-switch button[aria-pressed=true], .futuristic-shell .flow-node-card.selected {
+  background: var(--selected-fill); color: var(--brand); border-color: var(--brand); box-shadow: inset 0 -2px var(--brand);
+}
+.futuristic-shell :is(.flow-node-card, .run-node) { background: var(--control-fill); border-color: var(--panel-edge); box-shadow: var(--control-shadow); }
+.futuristic-shell .item.active, .futuristic-shell .item[aria-current=true] {
+  background: color-mix(in srgb, var(--area) 13%, var(--card)); border-color: var(--area);
+}
+.futuristic-shell .flow-map { background-color: #090f1c; background-image: radial-gradient(#53dce91c 1px, transparent 1px); }
+.spatial-workflow-map { border-color: var(--panel-edge); box-shadow: var(--surface-shadow); }
+.spatial-workflow-map .flow-map-scroll { background: radial-gradient(ellipse at 85% 0, var(--violet-wash), transparent 75%), #090f1c; }
+
+/* Give each instrument its own accent, independent of the live status lights. */
+.fleet-dashboard { --fleet-mint: var(--brand); --fleet-blue: var(--violet); --fleet-dim: var(--dim); --fleet-edge: var(--panel-edge); }
+.orbital-dashboard { --orbit-green: var(--good); --orbit-red: var(--danger); }
+.fleet-dashboard :is(.fleet-space-header, .fleet-scope, .orbit-legend) { border-color: var(--line); }
+.status-telemetry { --accent: var(--brand); }
+.agent-telemetry { --accent: var(--violet); }
+.execution-telemetry { --accent: var(--good); }
+.token-telemetry { --accent: var(--amber); }
+.attention-telemetry { --accent: var(--danger); }
+.delivery-telemetry { --accent: var(--blue); }
+.futuristic-shell :is(.telemetry-card, .agent-config-card, .node-settings-section, .flow-stage-card,
+  .mission-metrics > div, .config-list, .launch-step, .launch-summary, .device-layout > .panel,
+  .device-card, .run-card, .run-facts > div, .run-status, .run-progress, .run-stage,
+  .run-git, .git-preparation, .repair-control, .chat-entry, .contact-panel) {
+  --edge: color-mix(in srgb, var(--accent) 42%, var(--card));
+  --glow: color-mix(in srgb, var(--accent) 13%, transparent);
+  background: radial-gradient(ellipse at top left, var(--glow), transparent 78%), var(--surface-fill);
+  border-color: var(--edge);
+  box-shadow: var(--surface-shadow);
+}
+.telemetry-card::before {
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  box-shadow: 0 0 12px var(--glow);
+}
+.telemetry-card :is(.telemetry-code, h2, .metric-primary > strong, .output-metrics dd, .telemetry-tag) {
+  color: var(--accent);
+  text-shadow: 0 0 16px var(--glow);
+}
+.telemetry-card .telemetry-corner { border-color: var(--accent); opacity: 1; }
+.telemetry-card .telemetry-tag { background: var(--glow); border-color: var(--edge); }
+.token-telemetry .token-baseline i { background: var(--edge); }
+.agent-telemetry .activity-wave i { background: var(--accent); box-shadow: 0 0 6px var(--glow); }
+.fleet-dashboard .tone-active, .fleet-dashboard .tone-completed { color: var(--good); }
+.orbital-dashboard .tone-attention, .orbital-dashboard .attention-list button span { color: var(--danger); }
+.fleet-dashboard .tone-idle, .fleet-dashboard .tone-stopped { color: var(--dim); }
+.live-progress progress { appearance: none; border: 0; background: var(--line); }
+.live-progress progress::-moz-progress-bar { background: var(--brand); }
+.live-progress progress::-webkit-progress-bar { background: var(--line); }
+.live-progress progress::-webkit-progress-value { background: var(--brand); }
+.orbital-dashboard .execution-select[aria-pressed=true] strong { color: var(--accent); }
+.fleet-dashboard .fleet-space {
+  background: radial-gradient(ellipse at 0 0, #1dd7e818, transparent 48%),
+    radial-gradient(ellipse at 100% 0, #ab85ff21, transparent 54%),
+    radial-gradient(ellipse at 24% 100%, #db597b14, transparent 46%), var(--paper);
+}
+.fleet-space .fleet-sector { color: var(--violet); }
+.futuristic-shell .fleet-search input[type=search] { background: transparent; }
+
+/* Numbered badges match the corresponding ship. Status text and lights stay independent. */
+.orbital-ship, .orbital-roster-card { --ship-accent: var(--brand); }
+.orbital-ship:nth-child(2 of .orbital-ship), .orbital-roster-card:nth-child(2) { --ship-accent: var(--violet); }
+.orbital-ship:nth-child(3 of .orbital-ship), .orbital-roster-card:nth-child(3) { --ship-accent: var(--good); }
+.orbital-ship:nth-child(4 of .orbital-ship), .orbital-roster-card:nth-child(4) { --ship-accent: var(--amber); }
+.orbital-ship:nth-child(5 of .orbital-ship), .orbital-roster-card:nth-child(5) { --ship-accent: var(--blue); }
+.orbital-ship:nth-child(6 of .orbital-ship), .orbital-roster-card:nth-child(6) { --ship-accent: #8de5cf; }
+.orbital-dashboard .orbital-ship .ship-callsign,
+.orbital-dashboard .orbital-roster-card .roster-callsign {
+  color: var(--ship-accent);
+  background: color-mix(in srgb, var(--ship-accent) 10%, var(--paper));
+  border-color: color-mix(in srgb, var(--ship-accent) 50%, var(--paper));
+}
+.orbital-dashboard .orbital-roster-card {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--ship-accent) 12%, var(--paper)), var(--card));
+  border-color: color-mix(in srgb, var(--ship-accent) 35%, var(--paper));
+}
+.orbital-dashboard .orbital-roster-card .orbital-name { color: var(--ship-accent); }
+.orbital-dashboard .orbital-roster-card:is(:hover, [data-selected=true]) {
+  border-color: var(--ship-accent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--ship-accent) 20%, transparent);
+}
+.earth-orbit { background: radial-gradient(ellipse at 70% 30%, #9274db0d, transparent 65%); }
+.earth-empty .eyebrow { color: var(--violet); }
+.orbital-name { background: #0b1426f0; color: var(--ink); border-color: var(--panel-edge); }
+.futuristic-shell .requirement-list-item { background: var(--surface-fill); border-color: var(--panel-edge); box-shadow: var(--surface-shadow); }
+.futuristic-shell :is(.requirement-list-item, .dashboard-requirement):hover { border-color: var(--brand); box-shadow: 0 0 20px #53dce912; }
+
+/* Shared state colours apply in forms, lists, overlays and the run timeline. */
+.boot { background: var(--paper); color: var(--ink); }
+.futuristic-shell :is(input[type=checkbox], input[type=radio]) { accent-color: var(--brand); }
+.futuristic-shell :is(input, textarea, .select-trigger)[aria-invalid=true] { border-color: var(--danger); }
+.inline-error, .select-error, .auth-message.error { color: var(--danger); }
+.positive-note, .auth-message.success, .password-checklist li.met { color: var(--good); }
+.futuristic-shell .pill, .auth-message { --accent: var(--blue); }
+.futuristic-shell .pill.active, .run-node.active { --accent: var(--brand); }
+.futuristic-shell .pill.good, .run-node.good, .auth-message.success { --accent: var(--good); }
+.futuristic-shell .pill.attn, .run-node.attn, .auth-message.error { --accent: var(--danger); }
+.futuristic-shell :is(.pill, .agent-step, .agent-field-tag, .node-section-heading > span,
+  .step-heading > span, .flow-stage-index, .search-lens, .config-empty-icon, .run-card-icon,
+  .category-count, .launch-rail li > span, .mission-guide li > span), .auth-message {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  box-shadow: none;
+}
+.futuristic-shell :is(.mast, .contact-panel, .config-list, .flow-editor, .agent-editor,
+  .device-layout, .launch-step, .launch-summary, .run-stage, .run-progress, .run-status,
+  .run-git, .git-preparation, .repair-control, .dashboard-board, .launch-dialog-main) h2,
+.futuristic-shell :is(.agent-config-card h3, .node-section-heading h4, .node-section-heading > small,
+  .list-heading, .item-body .config-icon, .device-card h3, .flow-toolbar strong,
+  .stage-list-intro h3, .flow-inspector .node-settings-heading h3, .chat-section h3) {
+  color: var(--accent);
+}
+
+/* Account screens and the account popover. */
+.auth .auth-form, .contact-panel { --accent: var(--violet); }
+.auth .auth-form > h2, .contact-details dt { color: var(--violet); }
+.auth .auth-caption, .auth .password-checklist li.met::before { color: var(--good); }
+.auth .auth-caption .signal-dot, .session-badge .signal-dot { background: var(--good); }
+.auth .auth-kicker > span { background: var(--brand); }
+.command-account .avatar { color: var(--violet); background: var(--violet-wash); border-color: #b6a0fa66; }
+.command-shell .session-badge { color: var(--good); background: #68dfb00d; border-color: #68dfb042; }
+
+/* Requirements and the three steps shared by the mission guide and launch dialog. */
+.mission-metrics > div:first-child, .scene-node-source { --accent: var(--brand); }
+.mission-metrics > div:nth-child(2), .scene-node-beta { --accent: var(--good); }
+.mission-metrics > div:nth-child(3), .scene-node-alpha { --accent: var(--violet); }
+.scene-node-gamma { --accent: var(--amber); }
+.scene-node i { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+:is(.mission-guide, .launch-rail ol) li:nth-child(2), .scene-legend span:nth-child(2) { --accent: var(--violet); }
+:is(.mission-guide, .launch-rail ol) li:nth-child(3), .scene-legend span:nth-child(3),
+.launch-rail li.ready { --accent: var(--good); }
+.futuristic-shell :is(.mission-metrics strong, .mission-guide strong, .launch-rail li strong,
+  .scene-legend span, .scene-caption, .launch-rail-note) { color: var(--accent); }
+.futuristic-shell .mission-metrics strong { text-shadow: 0 0 16px var(--glow); }
+.futuristic-shell .requirement-category-tabs { background: var(--paper); border-color: var(--line); box-shadow: none; }
+.futuristic-shell .requirement-category-tabs [role=tab] {
+  background: var(--control-fill); color: var(--ink); border-color: var(--line); box-shadow: var(--control-shadow);
+}
+#requirement-type-feature { --accent: var(--good); }
+#requirement-type-fix { --accent: var(--amber); }
+#requirement-type-hotfix { --accent: var(--danger); }
+#requirement-type-refactor { --accent: var(--violet); }
+#requirement-type-not_started { --accent: var(--blue); }
+.futuristic-shell .requirement-category-tabs [role=tab]:is(:hover, [aria-selected=true]), .requirement-tab button[aria-current] {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.futuristic-shell .requirement-category-tabs [role=tab][aria-selected=true] { box-shadow: inset 0 -2px var(--accent); }
+.requirement-hub .requirement-list-item .pill { --accent: var(--brand); }
+.futuristic-shell .launch-rail { background: linear-gradient(150deg, #102b3c, var(--card) 55%, #1c1933); }
+.futuristic-shell .launch-rail li.ready > span { background: #14332f; color: var(--good); box-shadow: 0 0 15px #68dfb025; }
+.launch-dialog-main, .launch-summary { --accent: var(--blue); }
+
+/* Numbered configuration steps share their colour sequence across editors. */
+:is(.agent-config-card, .launch-step, .node-settings-section):nth-of-type(1) { --accent: var(--brand); }
+:is(.agent-config-card, .launch-step, .node-settings-section):nth-of-type(2) { --accent: var(--violet); }
+:is(.agent-config-card, .launch-step, .node-settings-section):nth-of-type(3) { --accent: var(--good); }
+:is(.agent-config-card, .launch-step, .node-settings-section):nth-of-type(4) { --accent: var(--amber); }
+.node-settings-section:nth-of-type(5) { --accent: var(--blue); }
+.node-settings-section:nth-of-type(6) { --accent: var(--violet); }
+.futuristic-shell .config-list .item[aria-current] .config-icon { color: var(--area); }
+.futuristic-shell .config-list .item:hover { border-color: var(--area); }
+.futuristic-shell .config-empty-state { background: var(--card); border-color: var(--line); }
+.config-list .list-count, .config-search .search-live { color: var(--good); }
+.agent-skills :is(.agent-skill-note, .local-skill-preview) { background: #0b1f25; border-color: #68dfb044; }
+.agent-skills :is(.agent-skill-note, .local-skill-preview) strong { color: var(--good); }
+.agent-skills .signal-dot { background: var(--good); }
+.flow-stage-card { --accent: var(--blue); }
+.flow-stage-card > header, .node-settings-section > summary {
+  background: color-mix(in srgb, var(--accent) 6%, var(--card)); border-color: var(--edge);
+}
+.flow-inspector .node-settings-section[open] { border-color: var(--accent); box-shadow: 0 0 14px var(--glow); }
+.node-settings-section[open] > summary, .node-settings-section > summary:hover {
+  background: var(--glow); border-color: var(--edge);
+}
+.node-settings-section > summary:focus-visible { outline-color: var(--brand); }
+.flow-stage-card .flow-node-symbol { color: var(--violet); background: var(--violet-wash); }
+.flow-stage-card .flow-node-symbol.check { color: var(--amber); background: #edc47712; }
+.flow-stage-card .flow-node-symbol.end { color: var(--good); background: #68dfb012; }
+.spatial-workflow-map .map-stage-number { fill: var(--blue); }
+.spatial-workflow-map .map-stage-platform > rect { fill: #8aaeff0a; stroke: #8aaeff33; }
+.spatial-workflow-map :is(.tone-active, .map-state-legend .active) { --accent: var(--brand); }
+.spatial-workflow-map :is(.tone-complete, .map-state-legend .complete) { --accent: var(--good); }
+.spatial-workflow-map :is(.tone-attention, .map-state-legend .attention) { --accent: var(--danger); }
+.spatial-workflow-map :is(.tone-active, .tone-complete, .tone-attention) {
+  --node-light: var(--accent); --cable: var(--accent);
+}
+.map-state-legend :is(.active, .complete, .attention) { color: var(--accent); }
+
+/* Device pairing, execution, delivery and agent communication. */
+.device-layout > .panel + .panel { --accent: var(--blue); }
+.device-layout .worker-command, .device-layout .device-note, .chat-history {
+  background: var(--paper); border-color: var(--line); color: var(--dim);
+}
+.device-layout .worker-command code, .pair-code:not(.expired) strong { color: var(--brand); }
+.pair-code.expired strong { color: var(--danger); }
+.run-facts > div:first-child, .run-progress, .run-status.active, .repair-control { --accent: var(--brand); }
+.run-facts > div:nth-child(2), .run-stage, .git-preparation, .run-git { --accent: var(--blue); }
+.run-facts > div:nth-child(3), .run-chat, .chat-entry { --accent: var(--violet); }
+.run-facts > div:nth-child(4), .run-status.is-offline, .chat-entry.system { --accent: var(--amber); }
+.run-status.attn, .chat-question { --accent: var(--danger); }
+.run-status.good, .chat-entry.agent_to_agent { --accent: var(--good); }
+.chat-entry.user_to_agent { --accent: var(--brand); }
+.run-facts > div strong, .chat-entry .row > strong { color: var(--accent); }
+.futuristic-shell .run-status .status-orbit { background: var(--accent); border-color: var(--edge); box-shadow: 0 0 18px var(--glow); }
+.futuristic-shell .run-node:is(.active, .attn, .good, .chat-question) {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--card));
+}
+.futuristic-shell .run-card:hover { border-color: var(--accent); }

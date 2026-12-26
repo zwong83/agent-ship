@@ -64,19 +64,19 @@ export function Workspace({ session, route, navigate, onSessionEnd, registerPopG
     }
   }
 
-  return <div className={"shell futuristic-shell command-shell" + (route.kind === 'dashboard' ? ' dashboard-shell' : '')} data-motion="enabled">
+  return <div className={"shell futuristic-shell command-shell" + (route.kind === 'dashboard' ? ' dashboard-shell' : '')} data-motion="enabled" data-area={route.kind}>
     <div className="ambient-field" aria-hidden="true"><i /><i /><span /></div>
     <header className="command-navigation">
       <Brand />
       <nav className="nav" aria-label="Workspace">
-        <button type="button" aria-current={route.kind === 'dashboard' ? 'page' : undefined} onClick={() => navigateSafely('/dashboard')}><svg className="config-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Dashboard</span><span className="nav-indicator" aria-hidden="true" /></button>
+        <button type="button" data-area="dashboard" aria-current={route.kind === 'dashboard' ? 'page' : undefined} onClick={() => navigateSafely('/dashboard')}><svg className="config-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Dashboard</span><span className="nav-indicator" aria-hidden="true" /></button>
         {(Object.keys(workspaceKinds) as ObjectKind[]).map(kind =>
-          <button type="button" key={kind} aria-current={route.kind === kind ? 'page' : undefined}
+          <button type="button" key={kind} data-area={kind} aria-current={route.kind === kind ? 'page' : undefined}
             onClick={() => { if (confirmLeave()) { setContactOpen(false); navigate('/' + kind); } }}>
             <ConfigIcon kind={kind} /><span>{workspaceKinds[kind].label}</span><span className="nav-indicator" aria-hidden="true" />
           </button>
         )}
-        <button type="button" aria-current={route.kind === 'devices' ? 'page' : undefined} onClick={() => navigateSafely('/devices')}><span className="nav-symbol" aria-hidden="true">▣</span><span>Local devices</span><span className="nav-indicator" aria-hidden="true" /></button>
+        <button type="button" data-area="devices" aria-current={route.kind === 'devices' ? 'page' : undefined} onClick={() => navigateSafely('/devices')}><span className="nav-symbol" aria-hidden="true">▣</span><span>Local devices</span><span className="nav-indicator" aria-hidden="true" /></button>
       </nav>
       <div className="command-account">
         <button type="button" className="account-trigger" aria-label="My contact information" aria-expanded={contactOpen} onClick={() => { setContactOpen(value => !value); window.scrollTo({ top: 0, behavior: 'smooth' }); }}><span className="avatar" aria-hidden="true">{[...session.user.displayName][0]}</span><span className="account-name">{session.user.displayName}</span></button>

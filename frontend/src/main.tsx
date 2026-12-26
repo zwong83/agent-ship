@@ -12,6 +12,7 @@ import './configuration.css';
 import './node-settings.css';
 import './command-center.css';
 import './earth-fleet.css';
+import './midnight-theme.css';
 
 function workspaceRoute(path: string): WorkspaceRoute | null {
   if (/^\/dashboard\/?$/.test(path.toLowerCase())) return { kind: 'dashboard' };
