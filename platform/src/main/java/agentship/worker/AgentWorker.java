@@ -10,7 +10,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
@@ -101,8 +100,16 @@ final class AgentWorker implements AutoCloseable {
                 fail(journal, "AGENT_RESUME_REQUIRED", "Unable to confirm the results of the original Codex session, please check on the initiating computer.");
             } catch (PlatformRejection rejection) {
                 throw rejection;
+            } catch (AgentWorkspace.GitPathTooLong overflow) {
+                fail(journal, "AGENT_PATH_TOO_LONG", "Git hit a path length limit. Use a shorter private worker state path and retry.");
+            } catch (CodexStartFailed unavailable) {
+                fail(journal, "CODEX_START_FAILED", "Check the Codex CLI, local sign-in and worker environment, then retry this role.");
             } catch (Exception failure) {
-                fail(journal, "AGENT_EXECUTION_FAILED", "The local Agent or workspace failed to complete the task, please check the local environment.");
+                if (!journal.workspaceReady() || failure instanceof AgentWorkspace.GitFailure) {
+                    fail(journal, "AGENT_WORKSPACE_FAILED", "Check Git, local repository and workspace access, then retry the role.");
+                } else {
+                    fail(journal, "AGENT_EXECUTION_FAILED", "The local agent could not finish its task. Check the configured role and skills.");
+                }
             }
             journal.reportTerminal();
         } catch (PlatformRejection rejection) {
@@ -312,7 +319,7 @@ final class AgentWorker implements AutoCloseable {
                 if (answer != null && !journal.seen(answer)) journal.unknown(answer);
                 if (journal.pendingSteer() != null) journal.unknown(journal.pendingSteer());
                 if (journal.started() || answer != null) throw new ResumeRequired();
-                throw unavailable;
+                throw new CodexStartFailed();
             }
         }
     }
@@ -435,6 +442,7 @@ final class AgentWorker implements AutoCloseable {
     }
 
     private static final class ResumeRequired extends IOException {}
+    private static final class CodexStartFailed extends IOException {}
 
     private final class Journal {
         final Path file;
@@ -602,8 +610,7 @@ final class AgentWorker implements AutoCloseable {
 
         private void save() throws Exception {
             job.assertLease();
-            Path temporary = Files.createTempFile(file.getParent(), "journal-", ".tmp",
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            Path temporary = WorkerFiles.temporary(file.getParent(), "journal-");
             try {
                 Files.write(temporary, JSON.writeValueAsBytes(data));
                 try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) { channel.force(true); }

@@ -14,7 +14,9 @@ public final class GitStatusMessages {
             case "GIT_REPOSITORY_EMPTY"->"There is no initial submission available in the warehouse, and the initial content needs to be supplemented first.";
             case "GIT_NAMESPACE_UNAVAILABLE"->"The GitHub user or organization filled in is not available, need to check name and permissions";
             case "GIT_BASE_BRANCH_UNAVAILABLE"->"Unable to confirm the base branch, you need to check the default branch and dev branch of the warehouse";
-            case "GIT_PREPARATION_FAILED"->"Git preparation failed, need to check and process";
+            case "GIT_TIMEOUT"->"Git timed out. Verify the repository and branch state on the original worker before starting a new run.";
+            case "GIT_OPERATION_FAILED"->"Git could not create or read the local repository or branch. Check Git and the worker state directory, then start a new run for this requirement.";
+            case "GIT_PREPARATION_FAILED"->"Check the failed Git step and the original worker state directory. Resolve the cause, then start a new run for the same requirement.";
             default->"Waiting for the initiating computer to perform Git preparation tasks";
         };
     }

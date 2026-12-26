@@ -69,7 +69,7 @@ class GitHub:
         if scenario=='collision': self.repo['description']='Unrelated repository'
         if scenario=='ref_conflict':
             self.refs['dev']='1'*40;self.refs[job['input']['gitPlan']['workBranch']]='2'*40
-    def metadata(self):return {'id':12345,'full_name':self.name,'description':'AgentShip requirement '+self.req,'private':False,'default_branch':'master' if self.scenario=='hotfix' else 'main'}
+    def metadata(self):return {'id':12345,'full_name':self.name,'description':'AgentShip requirement '+self.req,'private':True,'default_branch':'master' if self.scenario=='hotfix' else 'main'}
     def handler(self):
         outer=self
         class Handler(BaseHTTPRequestHandler):
@@ -96,7 +96,7 @@ class GitHub:
                 assert self.headers['X-GitHub-Api-Version']=='2022-11-28'
                 if outer.scenario=='denied':return self.respond(403,{})
                 if self.path.endswith('/repos'):
-                    assert body['private'] is False and body['auto_init'] is True
+                    assert body['private'] is True and body['auto_init'] is True
                     if outer.scenario!='unknown':outer.repo=outer.metadata();outer.refs['main']='1'*40
                 elif self.path.endswith('/git/refs'):
                     outer.refs[body['ref'].removeprefix('refs/heads/')]=body['sha']
@@ -183,7 +183,9 @@ def github_case(args,folder,scenario):
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--java',type=Path,required=True); p.add_argument('--jar',type=Path,default=JAR);args=p.parse_args()
-    with tempfile.TemporaryDirectory(prefix='git-worker-',dir=WORKSPACE) as folder:
+    parent = Path(os.environ["LOCALAPPDATA"]) / "AgentShip" if os.name == "nt" else WORKSPACE
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='git-worker-',dir=parent) as folder:
         scratch=Path(folder); platform=Platform(); job=platform.prepare()
         server=ThreadingHTTPServer(('127.0.0.1',0),platform.handler()); threading.Thread(target=server.serve_forever,daemon=True).start()
         origin=f'http://127.0.0.1:{server.server_port}'

@@ -102,12 +102,24 @@ the historical migration.
 
 Open **Local devices** to pair a worker. Use the generated command on the computer
 that will execute the run. Pairing alone does not enable Git or agent execution.
-Choose the appropriate execution mode on that page. Real GitHub mode requires a
-locally configured GitHub token; real agent execution requires a locally signed-in Codex.
+Choose the appropriate execution mode on that page. Demo uses simulated roles.
+Local Git runs real Codex sessions without GitHub. GitHub mode creates private
+repositories for new requirements and requires a locally configured GitHub token.
+Both real execution modes require a locally signed-in Codex. Upgrade the worker
+and server together. The server refuses to delegate private creation to old workers.
 
 Start a run by selecting a requirement, work type, and saved workflow. Runs remain
 bound to their original computer. The dashboard shows progress, blockers, agent results,
 and artifacts. **Run controls** provides chat and authorized recovery actions.
+For a confirmed Git preparation failure, fix the reported prerequisite and start
+a fresh run from the requirement. For an unknown outcome, reconnect the original
+worker to reconcile the operation before attempting any new write.
+
+For an end-to-end acceptance run, see the [Full Delivery runner](scripts/agentship_delivery/README.md).
+The runner pairs a worker, creates the requirement, selects the saved workflow,
+supplies measured browser evidence and promotes a verified candidate to Git.
+Its dedicated proof port defaults to 4786. Interactive dashboard launches use
+the worker on 4781. Give every concurrent worker a separate state directory.
 
 ## Checks performed during setup
 

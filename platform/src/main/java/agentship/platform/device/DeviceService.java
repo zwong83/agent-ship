@@ -84,7 +84,7 @@ public class DeviceService implements RunDevices {
     @Transactional
     public Map<String,Object> pair(JsonNode body, String origin, String requestId) {
         String code = text(body,"code",128), name = text(body,"name",120), mode = text(body,"mode",10);
-        if (!Tokens.valid(code) || !List.of("demo","codex").contains(mode) || !"1".equals(text(body,"protocolVersion",8))) throw ApiProblem.invalid();
+        if (!Tokens.valid(code) || !List.of("demo","codex","local").contains(mode) || !"1".equals(text(body,"protocolVersion",8))) throw ApiProblem.invalid();
         byte[] publicKey;
         try {
             publicKey = DeviceProofCodec.decode(text(body,"proofPublicKey",1024));
@@ -139,7 +139,7 @@ public class DeviceService implements RunDevices {
         } catch (IllegalArgumentException | GeneralSecurityException error) { throw invalidProof(); }
         if (device.seen == null || device.seen.toInstant().isBefore(Instant.now().minusSeconds(ONLINE_SECONDS)))
             throw new ApiProblem(409,"DEVICE_OFFLINE","Please start the local program first, and then reconfirm to start the computer.");
-        if (device.mode.equals("codex") && !device.codex.equals("available"))
+        if (!device.mode.equals("demo") && !device.codex.equals("available"))
             throw new ApiProblem(409,"CODEX_UNAVAILABLE","The native Codex is not available yet, please check and try again.");
         jdbc.update("UPDATE device_challenge SET consumed_at=statement_timestamp() WHERE id=:id",Map.of("id",challengeId));
         return new DeviceBinding(deviceId,device.mode);

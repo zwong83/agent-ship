@@ -2,7 +2,8 @@ import { Select } from './select';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, configPath, errorText, queryPath, request, type ConfigDetail, type ConfigSummary, type Page, type Project } from './api';
 import { Button, Field } from './ui';
-import { localDeviceProof, statusText, type DeviceChallenge, type RunStartReceipt, type RunSummary, type WorkType } from './run-api';
+import { launchProof, useLaunchDevice } from './use-launch-device';
+import { statusText, type RunStartReceipt, type RunSummary, type WorkType } from './run-api';
 import { RunsPage } from './runs';
 import { RunRepairControls } from './run-repair-controls';
 import { useCommand } from './use-command';
@@ -98,6 +99,7 @@ function ShipDialog({ csrf, id, onUnauthorized, close, shipped, onDirtyChange }:
   const saved = useRef<ConfigDetail | undefined>(undefined); const command = useCommand(csrf); const flight = useRef(false);
   const launchCommand = useRef<{ body: object; key: string } | undefined>(undefined);
   const [uncertain, setUncertain] = useState(false);
+  const worker = useLaunchDevice(!!existing?.repository, pending || uncertain, onUnauthorized);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => { if (flight.current || launchCommand.current) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', guard);
@@ -112,17 +114,17 @@ function ShipDialog({ csrf, id, onUnauthorized, close, shipped, onDirtyChange }:
   }, [id, onUnauthorized, onDirtyChange]);
   useEffect(() => { if (!loading) dialog.current?.querySelector<HTMLInputElement>('input')?.focus(); }, [loading]);
   async function ship() {
-    if (flight.current) return; flight.current = true; setPending(true); setError(''); onDirtyChange(true);
+    if (flight.current || (!launchCommand.current && !ready)) return; flight.current = true; setPending(true); setError(''); onDirtyChange(true);
     try {
       if (!launchCommand.current) {
         const flow = flows.find(value => value.id === flowId)!;
-        const challenge = await request<DeviceChallenge>('/devices/challenge', { method: 'POST', csrf });
-        const deviceProof = await localDeviceProof(challenge);
+        const deviceProof = await launchProof(worker.device!, csrf);
+
         let item = saved.current ?? existing;
         if (!item) { item = await command.send<ConfigDetail>(configPath('requirements'), 'POST', { name: name.trim(), data: { projectId, description: description.trim() } }); saved.current = item; }
         else if (item.name !== name.trim() || ('description' in item.data && item.data.description !== description.trim())) { item = await command.send<ConfigDetail>(configPath('requirements', item.id), 'PATCH', { name: name.trim(), expectedVersion: item.version, data: { projectId, description: description.trim() } }); saved.current = item; }
         saved.current = item;
-        launchCommand.current = { key: crypto.randomUUID(), body: { requirementId: item.id, requirementVersion: item.version, workflowId: flow.id, workflowVersion: flow.workflowVersion, workType, deviceProof, ...(!item.repository ? { githubNamespace: namespace.trim() } : {}) } };
+        launchCommand.current = { key: crypto.randomUUID(), body: { requirementId: item.id, requirementVersion: item.version, workflowId: flow.id, workflowVersion: flow.workflowVersion, workType, deviceProof, ...(worker.needsNamespace ? { githubNamespace: namespace.trim() } : {}) } };
       }
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 15000);
@@ -138,13 +140,14 @@ function ShipDialog({ csrf, id, onUnauthorized, close, shipped, onDirtyChange }:
       else setError(unknown ? 'Launch confirmation was interrupted. Retry Ship to check the same launch without creating a duplicate.' : (err instanceof Error && !(err instanceof ApiError) ? err.message : errorText(err)) + (saved.current ? ' Your requirement is saved; retry Ship to launch it.' : ''));
     } finally { setPending(false); flight.current = false; }
   }
-  const ready = !loading && name.trim() && description.trim() && projectId && flows.some(flow => flow.id === flowId && flow.workflowVersion) && (existing?.repository || namespace.trim());
-  const steps = [{ done: !!name.trim() && !!description.trim(), title: 'Define', text: 'Name your mission and its outcome' }, { done: !!flowId, title: 'Connect', text: 'Select the workflow to execute' }, { done: !!namespace.trim() || !!existing?.repository, title: 'Ship', text: 'Launch into your agent workspace' }];
+  const targetReady = worker.ready && (!worker.needsNamespace || !!namespace.trim());
+  const ready = !loading && name.trim() && description.trim() && projectId && flows.some(flow => flow.id === flowId && flow.workflowVersion) && targetReady;
+  const steps = [{ done: !!name.trim() && !!description.trim(), title: 'Define', text: 'Name your mission and its outcome' }, { done: !!flowId, title: 'Connect', text: 'Select the workflow to execute' }, { done: targetReady, title: 'Ship', text: 'Launch into your agent workspace' }];
   return <dialog ref={dialog} className="ship-dialog" aria-labelledby="ship-title" onCancel={event => { event.preventDefault(); if (!pending && !uncertain) close(); }}>
     <form onSubmit={event => { event.preventDefault(); void ship(); }}><aside className="launch-rail"><p className="eyebrow">AGENTSHIP / LAUNCH</p><h2>From intent.<br /><span>To execution.</span></h2><p>One objective.<br />A connected team of agents.</p><ol>{steps.map((step, index) => <li className={step.done ? 'ready' : ''} key={step.title}><span aria-label={step.done ? 'Complete' : 'Incomplete'}>{step.done ? '✓' : '0' + (index + 1)}</span><div><strong>{step.title}</strong><small>{step.text}</small></div></li>)}</ol><div className="launch-rail-note">YOUR WORKSPACE OPENS<br />AFTER LAUNCH CONFIRMATION</div></aside><div className="launch-dialog-main"><header><p className="eyebrow">MISSION LAUNCH / NEW EXECUTION</p><h2 id="ship-title">{id ? 'Ship requirement' : 'Start requirement'}</h2><p className="subtle">Define your goal, connect a workflow, and open your agent workspace.</p></header>
       <fieldset className="launch-fields" disabled={loading || pending || uncertain}><Field label="Requirement name"><input autoFocus required maxLength={200} value={name} onChange={event => setName(event.target.value)} /></Field><Field label="Project"><Select required disabled={!!id} value={projectId} onChange={event => setProjectId(event.target.value)}><option value="">Choose a project</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</Select></Field><Field label="Requirement details"><textarea required rows={3} value={description} placeholder="What should the agents build? Include scope and acceptance criteria." onChange={event => setDescription(event.target.value)} /></Field><Field label="Workflow"><Select required value={flowId} onChange={event => setFlowId(event.target.value)}><option value="">Choose a saved workflow</option>{flows.map(flow => <option key={flow.id} value={flow.id}>{flow.name} · v{flow.workflowVersion}</option>)}</Select></Field>{!loading && !flows.length && <p className="subtle">No workflows available. Create a workflow on the Workflows page first.</p>}
-      {existing?.repository ? <Field label="Work type"><Select value={workType} onChange={event => setWorkType(event.target.value as typeof workType)}><option value="feature">Feature</option><option value="fix">Bug fix</option><option value="hotfix">Hotfix</option><option value="refactor">Refactor</option></Select></Field> : <Field label="GitHub username or organization"><input required value={namespace} onChange={event => setNamespace(event.target.value)} /></Field>}
-      </fieldset><p className="subtle">Ship uses your paired local device. {existing?.repository ? 'The linked repository will be reused.' : 'The configured executor may create a public GitHub repository.'}</p>
+      {existing?.repository ? <Field label="Work type"><Select value={workType} onChange={event => setWorkType(event.target.value as typeof workType)}><option value="feature">Feature</option><option value="fix">Bug fix</option><option value="hotfix">Hotfix</option><option value="refactor">Refactor</option></Select></Field> : worker.needsNamespace && <Field label="GitHub username or organization"><input required value={namespace} onChange={event => setNamespace(event.target.value)} /></Field>}
+      </fieldset><p className="subtle" role="status">{worker.device && <strong>{worker.device.name} · </strong>}{worker.message}</p>
       {loading && <p role="status">Loading launch options…</p>}{error && <p className="inline-error" role="alert">{error}</p>}
       <footer className="row between"><Button disabled={pending || uncertain} onClick={close}>Cancel</Button><button className="accent" disabled={pending || (!uncertain && !ready)}>{pending ? 'Shipping…' : uncertain ? 'Retry Ship' : 'Ship ↗'}</button></footer></div>
     </form>

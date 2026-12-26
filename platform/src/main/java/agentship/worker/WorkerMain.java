@@ -18,7 +18,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyFactory;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
@@ -58,21 +57,37 @@ public final class WorkerMain {
         try { new WorkerMain(Settings.parse(args)).run(); }
         catch (Exception error) {
             // Never print exception content: HTTP errors and state may contain credentials.
-            System.err.println("The native program failed to start. Please check whether the platform address, pairing code, status directory permissions and port are occupied.");
+            System.err.println("Worker startup failed. " + startupHint(error));
             System.exit(1);
         }
+    }
+
+    private static String startupHint(Exception error) {
+        if (error instanceof java.net.BindException) return "The local proof port is busy. Stop the other worker or choose another --port.";
+        if (error instanceof java.net.ConnectException) return "Cannot connect to --platform. Check the server URL and startup.";
+        if (error instanceof PlatformRejection) return "Pairing rejected. Check the platform and request a fresh pairing code.";
+        // Only match known application messages. Do not print remote errors, paths or arguments.
+        return switch (String.valueOf(error.getMessage())) {
+            case "State already paired" -> "Directory already paired. Remove --pair-code and use its original platform.";
+            case "Device mode cannot be changed" -> "Device mode mismatch. Use a separate state directory for each mode.";
+            case "Worker already running" -> "A worker already holds this state directory. Use a different --state-dir.";
+            case "Pairing code required" -> "A new device needs --pair-code.";
+            case "GitHub token required" -> "Set AGENTSHIP_GITHUB_TOKEN for GitHub execution.";
+            default -> error instanceof IllegalArgumentException
+                    ? "Check --platform, --state-dir, --port and matching --mode / --git-provider."
+                    : "Check private worker state and local access. Use an owner-only directory under your profile, outside any checkout.";
+        };
     }
 
     private void run() throws Exception {
         Path directory = settings.directory;
         if (Files.isSymbolicLink(directory)) throw new IOException("Symbolic state directory");
-        Files.createDirectories(directory,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        if (!Files.getPosixFilePermissions(directory).equals(PosixFilePermissions.fromString("rwx------")))
-            throw new IOException("State directory permissions must be private");
+        WorkerFiles.directory(directory);
+        WorkerFiles.requirePrivate(directory, true);
         Path lockPath = directory.resolve("worker.lock");
         if (Files.isSymbolicLink(lockPath)) throw new IOException("Symbolic lock");
         try (FileChannel channel = FileChannel.open(lockPath,java.util.Set.of(StandardOpenOption.CREATE,StandardOpenOption.WRITE),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+                WorkerFiles.permissions(lockPath, false));
              FileLock lock = channel.tryLock()) {
             if (lock == null) throw new IOException("Worker already running");
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1",settings.port),0);
@@ -81,7 +96,7 @@ public final class WorkerMain {
                 state = readOrPair();
                 if (!state.mode.equals(settings.mode) || (settings.provider.equals("github") && !state.mode.equals("codex"))) throw new IOException("Device mode cannot be changed");
                 if (settings.executeGit) {
-                    GitProvider provider=settings.provider.equals("github")?new GitHubProvider(System.getenv("AGENTSHIP_GITHUB_TOKEN")):new LocalGitProvider(settings.directory);
+                    GitProvider provider=settings.provider.equals("github")?new GitHubProvider(System.getenv("AGENTSHIP_GITHUB_TOKEN")):new LocalGitProvider(settings.directory, settings.mode);
                     GitWorker.PlatformApi api = (path,body,key) -> post(path,body,state.token,key);
                     gitWorker=new GitWorker(settings.directory,provider,api);
                     if (settings.executeAgents) {
@@ -112,8 +127,9 @@ public final class WorkerMain {
         Path path = settings.directory.resolve("device-state.json");
         if (Files.exists(path,LinkOption.NOFOLLOW_LINKS)) {
             if (Files.isSymbolicLink(path) || !Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)
-                    || Files.size(path) > BODY_LIMIT || !Files.getPosixFilePermissions(path).equals(PosixFilePermissions.fromString("rw-------")))
+                    || Files.size(path) > BODY_LIMIT)
                 throw new IOException("Invalid state file");
+            WorkerFiles.requirePrivate(path, false);
             State saved = JSON.readValue(Files.readAllBytes(path),State.class);
             if (!settings.origin.equals(saved.origin) || settings.pairCode != null) throw new IOException("State already paired");
             UUID.fromString(saved.deviceId);
@@ -127,8 +143,7 @@ public final class WorkerMain {
                 DeviceProofCodec.encode(keys.getPrivate().getEncoded()),settings.name,settings.mode);
         UUID.fromString(saved.deviceId);
         if (saved.token.isBlank()) throw new IOException("Invalid pair response");
-        Path temporary = Files.createTempFile(settings.directory,"device-state-",".tmp",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        Path temporary = WorkerFiles.temporary(settings.directory, "device-state-");
         try {
             Files.write(temporary,JSON.writeValueAsBytes(saved),StandardOpenOption.TRUNCATE_EXISTING);
             Files.move(temporary,path,StandardCopyOption.ATOMIC_MOVE);
@@ -149,6 +164,7 @@ public final class WorkerMain {
                 poll.put("acceptsAgentJobs", true);
             }
             poll.put("protocolVersion", "1");
+            poll.put("privateRepositoryCreation", true);
             poll.put("availableSlots", slots);
             poll.put("active", leases);
             poll.put("codexStatus", codexStatus());
@@ -212,7 +228,8 @@ public final class WorkerMain {
             if (!budget()) { send(exchange,429,Map.of("error",Map.of("code","TOO_MANY_REQUESTS"))); return; }
             if (path.equals("/status") && exchange.getRequestMethod().equals("GET")) {
                 send(exchange,200,Map.of("deviceId",state.deviceId,"name",state.name,"mode",state.mode,
-                        "connectivity",online() ? "online" : "offline","codexStatus",codexStatus())); return;
+                        "connectivity",online() ? "online" : "offline","codexStatus",codexStatus(),
+                        "executeGit", settings.executeGit, "executeAgents", settings.executeAgents)); return;
             }
             if (!path.equals("/proof") || !exchange.getRequestMethod().equals("POST")) {
                 send(exchange,405,Map.of("error",Map.of("code","METHOD_NOT_ALLOWED"))); return;
@@ -245,10 +262,10 @@ public final class WorkerMain {
     private boolean online() { return lastPoll != null && lastPoll.isAfter(Instant.now().minusSeconds(30)); }
     private String codexStatus() { return state.mode.equals("demo") ? "not_required" : probedCodexStatus; }
     private void probeCodex() {
-        if(!state.mode.equals("codex") || System.currentTimeMillis()-lastCodexProbe<60_000)return;
+        if(state.mode.equals("demo") || System.currentTimeMillis()-lastCodexProbe<60_000)return;
         lastCodexProbe=System.currentTimeMillis();
         try {
-            Process process=new ProcessBuilder("codex","--version").redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            Process process=WorkerProcesses.isolated(new ProcessBuilder("codex","--version")).redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             boolean done=process.waitFor(5,TimeUnit.SECONDS);
             probedCodexStatus=done&&process.exitValue()==0?"available":"unavailable";
@@ -284,12 +301,15 @@ public final class WorkerMain {
             if (!values.containsKey("--state-dir")) throw new IllegalArgumentException("An explicit state directory is required");
             int port = Integer.parseInt(values.getOrDefault("--port","4781"));
             String mode = values.getOrDefault("--mode","demo"), name = values.getOrDefault("--name","My computer");
-            if (port < 1024 || port > 65535 || name.isBlank() || name.length() > 120 || !List.of("demo","codex").contains(mode)) throw new IllegalArgumentException();
+            if (port < 1024 || port > 65535 || name.isBlank() || name.length() > 120 || !List.of("demo","codex","local").contains(mode)) throw new IllegalArgumentException();
             boolean executeGit=values.containsKey("--execute-git");
             boolean executeAgents=values.containsKey("--execute-agents");
             if (executeAgents && !executeGit) throw new IllegalArgumentException();
-            String provider=values.getOrDefault("--git-provider",mode.equals("demo")?"demo":"github");
-            if(!List.of("demo","github").contains(provider) || (executeGit && !provider.equals(mode.equals("demo")?"demo":"github")))throw new IllegalArgumentException();
+            String provider=values.getOrDefault("--git-provider",mode.equals("codex")?"github":mode);
+            if (mode.equals("codex") && provider.equals("local")) mode = "local";
+            if (!provider.equals(mode.equals("codex") ? "github" : mode)) throw new IllegalArgumentException();
+            if (executeGit && provider.equals("github") && System.getenv().getOrDefault("AGENTSHIP_GITHUB_TOKEN","").isBlank())
+                throw new IllegalArgumentException("GitHub token required");
             return new Settings(origin,Path.of(values.get("--state-dir")).toAbsolutePath().normalize(),values.get("--pair-code"),port,name,mode,executeGit,executeAgents,provider);
         }
     }

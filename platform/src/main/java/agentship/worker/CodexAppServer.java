@@ -44,15 +44,36 @@ final class CodexAppServer implements AutoCloseable {
     private String question;
 
     CodexAppServer(Path cwd, boolean writable, AgentWorkspace.Guard guard) throws IOException {
-        this.cwd = cwd;
+        this.cwd = cwd.toRealPath();
         this.writable = writable;
         this.guard = guard;
-        ProcessBuilder builder = new ProcessBuilder("codex", "-c", "shell_environment_policy.inherit=none",
-                "app-server", "--listen", "stdio://").directory(cwd.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
-        builder.environment().keySet().removeIf(key -> key.startsWith("AGENTSHIP_") || key.startsWith("GIT_")
-                || key.equals("SSH_AUTH_SOCK") || key.equals("GH_TOKEN") || key.equals("GITHUB_TOKEN"));
+        ProcessBuilder builder = command(this.cwd);
         process = builder.start();
         reader = Thread.startVirtualThread(this::read);
+    }
+
+    static ProcessBuilder command(Path cwd) throws IOException {
+        List<String> args = new ArrayList<>(List.of("codex", "-c", "shell_environment_policy.inherit=none"));
+        // Windows PowerShell needs OS and profile paths even in an otherwise empty shell.
+        if (java.io.File.separatorChar == '\\') {
+            for (String key : List.of("SystemRoot", "WINDIR", "COMSPEC", "PATH", "USERPROFILE", "TEMP",
+                    "TMP", "PATHEXT", "APPDATA", "LOCALAPPDATA")) {
+                String value = System.getenv(key);
+                if (value != null) {
+                    // ProcessBuilder drops inner double quotes on Windows. TOML literal
+                    // strings retain spaces and backslashes through native argv parsing.
+                    String quote = value.contains("'") ? "'".repeat(3) : "'";
+                    if (value.contains(quote) || value.contains("\n") || value.contains("\r")) {
+                        throw new IOException("Invalid Windows shell prerequisite");
+                    }
+                    args.add("-c");
+                    args.add("shell_environment_policy.set." + key + "=" + quote + value + quote);
+                }
+            }
+        }
+        args.addAll(List.of("app-server", "--listen", "stdio://"));
+        return WorkerProcesses.isolated(new ProcessBuilder(args).directory(cwd.toFile()))
+                .redirectError(ProcessBuilder.Redirect.DISCARD);
     }
 
     void initialize() throws Exception {

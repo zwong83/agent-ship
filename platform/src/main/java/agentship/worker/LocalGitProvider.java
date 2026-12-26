@@ -5,7 +5,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -15,11 +14,16 @@ import java.util.concurrent.TimeUnit;
 /** Real local Git refs, isolated from users' repositories and Git configuration. */
 final class LocalGitProvider implements GitProvider {
     private final Path root;
-    LocalGitProvider(Path state) throws IOException {
+    private final String mode;
+    LocalGitProvider(Path state) throws IOException { this(state, "demo"); }
+    LocalGitProvider(Path state, String mode) throws IOException {
+        if (!List.of("local", "demo").contains(mode)) throw new IllegalArgumentException("Invalid local mode");
+        this.mode=mode;
         root=state.resolve("repositories");
-        Files.createDirectories(root,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        WorkerFiles.directory(root);
         if(Files.isSymbolicLink(root)) throw new IOException("Invalid repository directory");
     }
+    String mode() { return mode; }
     Path path(String name) throws Exception {
         String key=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(name.getBytes(StandardCharsets.UTF_8)));
         return root.resolve(key+".git");
@@ -31,14 +35,15 @@ final class LocalGitProvider implements GitProvider {
         String marker=git(path,List.of("config","--local","--get","agentship.requirement"),null,false).trim();
         if(!marker.equals(requirementId)) throw new Failure("REPOSITORY_CONFLICT",false);
         String branch=git(path,List.of("symbolic-ref","--short","HEAD"),null,true).trim();
-        return new Repository("demo","demo:"+name,name,branch);
+        return new Repository(mode,mode+":"+name,name,branch);
     }
     public void createRepository(String name,String requirementId,WriteGuard guard) throws Exception {
         Path path=path(name);
         if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)) throw new Failure("REPOSITORY_CONFLICT",false);
         guard.check();
-        Files.createDirectory(path,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        git(path,List.of("init","--bare","--initial-branch=main",path.toString()),null,true);
+        Files.createDirectory(path, WorkerFiles.permissions(path, true));
+        git(path,List.of("init","--bare","--initial-branch=main","--template="),null,true);
+        if (java.io.File.separatorChar == '\\') git(path,List.of("config","--local","core.longpaths","true"),null,true);
         git(path,List.of("config","--local","agentship.requirement",requirementId),null,true);
         String tree=git(path,List.of("mktree"),"",true).trim();
         String commit=git(path,List.of("commit-tree",tree,"-m","AgentShip development repository"),"",true).trim();
@@ -62,10 +67,9 @@ final class LocalGitProvider implements GitProvider {
             throw new Failure("INVALID_GIT_REFERENCE",false);
     }
     private String git(Path repository,List<String> arguments,String input,boolean required) throws Exception {
-        List<String> command=new ArrayList<>(List.of("git","--git-dir",repository.toString())); command.addAll(arguments);
-        ProcessBuilder builder=new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+        List<String> command=new ArrayList<>(List.of("git","-c","core.longpaths=true","-C",repository.toString(),"--git-dir=.")); command.addAll(arguments);
+        ProcessBuilder builder=WorkerProcesses.isolated(new ProcessBuilder(command)).redirectError(ProcessBuilder.Redirect.DISCARD);
         var env=builder.environment();
-        env.keySet().removeIf(key -> key.startsWith("GIT_"));
         env.put("GIT_CONFIG_GLOBAL","/dev/null"); env.put("GIT_CONFIG_SYSTEM","/dev/null"); env.put("GIT_CONFIG_NOSYSTEM","1");
         env.put("GIT_TERMINAL_PROMPT","0");env.put("GIT_AUTHOR_NAME","AgentShip");env.put("GIT_COMMITTER_NAME","AgentShip");
         env.put("GIT_AUTHOR_EMAIL","agentship@example.invalid");env.put("GIT_COMMITTER_EMAIL","agentship@example.invalid");

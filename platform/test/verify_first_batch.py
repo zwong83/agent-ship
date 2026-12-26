@@ -378,9 +378,10 @@ def postgres(tools, scratch):
     port, data, log = free_port(), scratch / "db", scratch / "postgres.log"
     subprocess.run([tools / "initdb", "-D", data, "-A", "trust", "--no-locale", "--encoding=UTF8",
                     "-U", "design_check"], check=True, capture_output=True)
+    # Windows postgres inherits capture pipes and can hold run() open. Server output goes to log.
     subprocess.run([tools / "pg_ctl", "-D", data, "-l", log,
                     "-o", f"-h 127.0.0.1 -p {port} -c unix_socket_directories=", "-w", "start"],
-                   check=True, capture_output=True)
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         yield port
     finally:

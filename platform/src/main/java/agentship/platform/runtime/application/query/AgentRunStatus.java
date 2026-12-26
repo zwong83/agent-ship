@@ -6,6 +6,9 @@ public final class AgentRunStatus {
     public static String message(String code) {
         if (code == null) return null;
         return switch (code) {
+            case "CODEX_START_FAILED" -> "Codex could not start. Check that the worker can run Codex and that the local account is signed in, then retry the role.";
+            case "AGENT_PATH_TOO_LONG" -> "Git reached a Windows path limit. Use the updated worker with long paths enabled and retry the role.";
+            case "AGENT_WORKSPACE_FAILED" -> "The worker could not prepare or save the workspace. Check Git, available disk space and access to the original state directory, then retry the role.";
             case "AGENT_EXECUTION_FAILED" -> "Agent execution failed, please check the Codex connection and task settings on the initiating computer.";
             case "AGENT_RESUME_REQUIRED" -> "The original Codex execution results have not yet been confirmed and require manual inspection before continuing.";
             case "AGENT_QUESTION_PENDING" -> "Agent has questions to answer, and the current node is waiting for manual reply.";

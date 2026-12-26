@@ -1,0 +1,11 @@
+{
+  "name": "agentship-delivery-tools",
+  "private": true,
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {
+    "@fission-ai/openspec": "1.2.0",
+    "playwright-core": "1.66.1"
+  }
+}

@@ -107,26 +107,26 @@ function RunDetailPage({ id, csrf, navigate, onUnauthorized, embedded }: Props &
     {error && <p role="alert" className="inline-error">{error}</p>}
     {!run && !error && <p role="status">Reading and running...</p>}
     {run && <>
-      <section className={'run-status panel ' + (offline ? 'is-offline' : statusTone(run.state))} aria-label="Current running status"><span className="status-orbit" aria-hidden="true" /><div><p className="eyebrow">{run.mode === 'demo' ? 'DEVELOPMENT MODE · Local demo' : 'CODEX MODE · Native execution'}</p><h2>{offline ? 'Waiting for the initiating computer to come online' : gitReady ? 'The warehouse is ready, waiting for Agent execution' : run.state === 'waiting' && pendingReply ? 'Waiting for reply' : statusText(run.state)}</h2>
+      <section className={'run-status panel ' + (offline ? 'is-offline' : statusTone(run.state))} aria-label="Current running status"><span className="status-orbit" aria-hidden="true" /><div><p className="eyebrow">{run.mode === 'demo' ? 'DEMO · Simulated agents' : run.mode === 'local' ? 'CODEX · Local Git' : 'CODEX · GitHub'}</p><h2>{offline ? 'Waiting for the initiating computer to come online' : gitReady ? 'Repository ready, waiting for agents' : run.state === 'waiting' && pendingReply ? 'Waiting for reply' : statusText(run.state)}</h2>
         <p>{offline ? 'Run progress saved. This run can be continued after the original computer comes online.' : run.blocker ?? (run.state === 'completed' ? 'This run has reached the end node of the process.' : 'The following is the current operating status recorded by the platform.')}</p>
         {run.state === 'queued' && <small>The startup record has been created, the Git preparation has not been completed, and the Agent node has not yet been executed.</small>}
-        {gitReady && <small>{run.mode === 'codex' && run.deviceStatus.codexStatus === 'unavailable'
+        {gitReady && <small>{run.mode !== 'demo' && run.deviceStatus.codexStatus === 'unavailable'
           ? 'The initiating computer does not detect the Codex CLI. Please check and reconnect after installation.'
           : <>Select the Agent-enabled mode in "Local Device" and start the executable program using the same device directory. <Button variant="tiny" onClick={() => navigate('/devices')}>View device settings</Button></>}</small>}
       </div></section>
       <div className="run-facts"><div><small>Work type</small><strong>{workTypeLabels[run.workType]}</strong></div><div><small>Fixed process version</small><strong>v{run.workflowVersion}</strong></div><div><small>Requirements revision</small><strong>r{run.requirementRevision}</strong></div><div><small>launch computer</small><strong>{run.deviceStatus.name}</strong></div></div>
       <WorkflowMap stages={run.stages.map(stage => ({ ...stage, nodes: stage.nodes.map(node => ({ id: node.nodeId, name: node.name, type: node.type, dependencies: node.dependencies ?? [] })) }))}
         execution={{ states: Object.fromEntries(nodes.map(node => [node.nodeId, node.state])), executing: !offline && run.state === 'running' }} />
-      <RunTimeline executing={!offline && run.state === 'running'} stages={run.stages} nodes={nodes} archive={{ runId: id, csrf, local: run.mode === 'demo',
+      <RunTimeline executing={!offline && run.state === 'running'} stages={run.stages} nodes={nodes} archive={{ runId: id, csrf, local: run.mode !== 'codex',
         allowed: run.allowedActions.includes('archive_deliverable'), refresh: () => setRefresh(value => value + 1) }} />
       <RunAttemptHistory runId={id} nodes={nodes} onUnauthorized={onUnauthorized} />
-      {(run.git || run.gitPlan) && <section className="panel run-git"><h2>{run.git ? 'Prepared warehouses and branches' : 'Git plans to be executed'}</h2>
+      {(run.git || run.gitPlan) && <section className="panel run-git"><h2>{run.git ? 'Repository and branches' : 'Git plan'}</h2>
         {run.git ? <GitEvidence git={run.git} mode={run.mode} /> : run.gitPlan && <>
-          <dl><div><dt>storehouse</dt><dd>{run.gitPlan.repositoryName} {run.gitPlan.createRepository ? '(To be created · Open to the public)' : '(Inherit the demand warehouse)'}</dd></div><div><dt>base branch</dt><dd>{run.gitPlan.baseBranch ?? 'Warehouse default branch (to be read)'}</dd></div><div><dt>working branch</dt><dd>{run.gitPlan.workBranch}</dd></div></dl>
-          <p className="subtle">{run.gitPlan.ensureDev ? 'If dev does not exist, create dev from the default branch of the warehouse first.' : 'Use the actual default branch of the repository.'} This is a plan, there is no confirmation that the warehouse or branch has been created.</p>
+          <dl><div><dt>Repository</dt><dd>{run.gitPlan.repositoryName} {run.mode !== 'codex' ? '(Local Git)' : run.gitPlan.createRepository ? '(New · ' + (run.gitPlan.visibility ?? 'visibility unconfirmed') + ')' : '(Linked repository)'}</dd></div><div><dt>base branch</dt><dd>{run.gitPlan.baseBranch ?? 'Repository default branch (to be read)'}</dd></div><div><dt>working branch</dt><dd>{run.gitPlan.workBranch}</dd></div></dl>
+          <p className="subtle">{run.gitPlan.ensureDev ? 'If needed, the worker will create dev from the default branch.' : 'Use the actual default branch of the repository.'} The worker has yet to confirm the repository and branches.</p>
         </>}
       </section>}
-      {run.gitPreparation && <GitProgress preparation={run.gitPreparation} />}
+      {run.gitPreparation && <GitProgress preparation={run.gitPreparation} openRequirement={embedded ? undefined : () => navigate('/requirements/' + run.requirementId)} />}
     </>}
   </>;
 }
@@ -247,7 +247,7 @@ function NodeRoles({ node }: { node: RunNode }) {
 
 function RoleTaskRow({ name, version, label, task }: { name: string; version?: number; label: string; task?: RunTask }) {
   const state = task?.disposition ?? task?.state ?? 'pending';
-  const stateLabel = !task ? 'To be distributed' : state === 'queued' ? 'Waiting for equipment collection' : statusText(state);
+  const stateLabel = !task ? 'To be distributed' : state === 'queued' ? 'Waiting for worker' : statusText(state);
   return <li className="run-role">
     <div className="run-role-identity"><span className="role-marker">{label}</span><strong>{name}</strong>{version != null && <small>v{version}</small>}</div>
     <div className="run-role-state"><StatusPill state={state} label={stateLabel} />{task && <small>Attempt {task.attemptNumber}</small>}</div>
@@ -271,31 +271,37 @@ function NodeArtifacts({ artifacts, archive }: { artifacts: RunArtifact[]; archi
   </div>;
 }
 
-function GitEvidence({ git, mode }: { git: GitContext; mode: 'demo' | 'codex' }) {
+function GitEvidence({ git, mode }: { git: GitContext; mode: RunDetail['mode'] }) {
   const { repository } = git;
   const safeName = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(repository.displayName)
     && !['.', '..'].includes(repository.displayName.split('/')[1]);
   const href = mode === 'codex' && repository.provider === 'github' && safeName ? 'https://github.com/' + repository.displayName : null;
   return <>
-    {mode === 'demo' && <p className="git-mode-note">Local demo repository · No remote repository created on GitHub</p>}
-    <dl><div><dt>storehouse</dt><dd>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{repository.displayName}</a> : repository.displayName}</dd></div>
-      <div><dt>Warehouse default branch</dt><dd>{repository.defaultBranch ?? 'Not recorded yet'}</dd></div>
+    {mode !== 'codex' && <p className="git-mode-note">{mode === 'demo' ? 'Local demo repository' : 'Local Git repository'} · No GitHub changes</p>}
+    <dl><div><dt>Repository</dt><dd>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{repository.displayName}</a> : repository.displayName}</dd></div>
+      <div><dt>Repository default branch</dt><dd>{repository.defaultBranch ?? 'Not recorded yet'}</dd></div>
       <div><dt>base branch</dt><dd>{git.baseBranch}</dd></div><div><dt>working branch</dt><dd>{git.workBranch}</dd></div>
-      <div><dt>Basic submission</dt><dd><code>{git.baseCommit}</code></dd></div><div><dt>Working branch commit</dt><dd>{git.headCommit ? <code>{git.headCommit}</code> : 'Not recorded yet'}</dd></div></dl>
+      <div><dt>Base commit</dt><dd><code>{git.baseCommit}</code></dd></div><div><dt>Working branch commit</dt><dd>{git.headCommit ? <code>{git.headCommit}</code> : 'Not recorded yet'}</dd></div></dl>
   </>;
 }
 
-function GitProgress({ preparation }: { preparation: GitPreparation }) {
-  const stateLabels: Record<GitPreparation['state'], string> = { queued: 'Waiting for equipment collection', preparing: 'Preparing', ready: 'Ready to complete', needs_attention: 'Needs attention' };
+function GitProgress({ preparation, openRequirement }: { preparation: GitPreparation; openRequirement?: () => void }) {
+  const stateLabels: Record<GitPreparation['state'], string> = { queued: 'Waiting for worker', preparing: 'Preparing', ready: 'Ready', needs_attention: 'Needs attention' };
   const stepLabels: Record<GitPreparation['steps'][number]['state'], string> = { intended: 'To be started', dispatching: 'Processing', unknown: 'Result to be verified', succeeded: 'Confirmed', failed: 'Failed' };
-  const effectLabels: Record<GitPreparation['steps'][number]['effect'], string> = { create_repository: 'Create warehouse', create_base_branch: 'Prepare base branch', create_work_branch: 'Create a working branch' };
-  const unknown = preparation.steps.some(step => step.state === 'unknown');
+  const effectLabels: Record<GitPreparation['steps'][number]['effect'], string> = { create_repository: 'Create repository', create_base_branch: 'Prepare base branch', create_work_branch: 'Create a working branch' };
+  const unknown = preparation.steps.some(step => step.state === 'unknown' || step.state === 'dispatching');
   return <section className="panel git-preparation" aria-labelledby="git-preparation-title">
     <div className="row between"><h2 id="git-preparation-title">Git preparation record</h2><span className={'pill ' + (preparation.state === 'ready' ? 'good' : preparation.state === 'needs_attention' ? 'attn' : '')}>{stateLabels[preparation.state]}</span></div>
-    <p className="subtle">{preparation.mode === 'demo' ? 'Local demo execution' : 'GitHub execution'} · No. {preparation.attemptNumber} Preparation</p>
+    <p className="subtle">{preparation.mode === 'demo' ? 'Local demo' : preparation.mode === 'local' ? 'Local Git' : 'GitHub'} · Attempt {preparation.attemptNumber}</p>
     {preparation.message && <p className="git-preparation-message">{preparation.message}</p>}
-    {unknown && <p className="git-reconcile-note">There are operations whose results have not yet been confirmed. The system needs to first check the actual status of the warehouse and branches. Don't create duplicate repositories or branches.</p>}
-    {preparation.state === 'needs_attention' && <p className="subtle">This preparation has been suspended. Please keep the current execution program and running records and wait for verification and processing.</p>}
+    {unknown && <p className="git-reconcile-note">The worker is verifying a pending operation. Wait for confirmation to avoid duplicate repositories or branches.</p>}
+    {preparation.state === 'needs_attention' && !unknown && <>
+      {preparation.reasonCode && <code>{preparation.reasonCode}</code>}
+      <p className="subtle">{preparation.mode === 'codex'
+        ? 'Check the worker’s GitHub access and verify the remote branches.'
+        : 'Check Git and restart the original worker with the same private state directory.'} Then choose “Ship another run” on this requirement. The failed attempt stays in your history.</p>
+      {openRequirement && <Button onClick={openRequirement}>Open requirement</Button>}
+    </>}
     <ol className="git-steps">{preparation.steps.map(step => <li key={step.operationKey} className={'git-step ' + step.state}>
       <div className="row between"><h3>{effectLabels[step.effect]}</h3><span className="pill">{stepLabels[step.state]}</span></div>
       <p className="git-target">{step.targetId}</p>

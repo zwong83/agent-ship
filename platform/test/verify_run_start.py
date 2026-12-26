@@ -40,9 +40,9 @@ def verify(owner, outsider, connect, origin, bridge_port):
     path='/api/runs/'+started['runId']
     detail=owner.get(path)
     assert detail['requirementName']=='Run requirement' and detail['sourceRequirementVersion']==req['version']
-    assert detail['gitPlan']=={'provider':'github','repositoryName':'fixture-owner/agentship-'+req['id'],
+    assert detail['gitPlan']=={'provider':'local','repositoryName':'fixture-owner/agentship-'+req['id'],
         'createRepository':True,'defaultBranch':None,'baseSource':'dev','baseBranch':'dev','ensureDev':True,
-        'workBranch':'feature/'+started['runId'],'visibility':'public'}
+        'workBranch':'feature/'+started['runId'],'visibility':None}
     assert 'git' not in detail and detail['blockerCode']=='GIT_PREPARATION_PENDING'
     assert detail['stages'][0]['nodes'][0]['selectedRoles'][0]['displayName']==roles[0]['name']
     for stage in detail['stages']:
@@ -72,7 +72,7 @@ def verify(owner, outsider, connect, origin, bridge_port):
     assert after['stages']==detail['stages'] and after['requirementName']==detail['requirementName']
     owner.post('/api/runs',{**command(req,flow),'workflowVersion':1},409)
     owner.post('/api/runs',{**command(req,flow),'workType':'fix'},400)
-    owner.post('/api/runs',{k:v for k,v in command(req,flow).items() if k!='githubNamespace'},400)
+    owner.post('/api/runs',{k:v for k,v in command(req,flow).items() if k!='githubNamespace'},201)
 
     # Description can only be deferred by a requirement-purpose node.
     blank=owner.post('/api/objects/requirements',{'name':'Deferred requirement','data':{'projectId':project,'description':None}},201)

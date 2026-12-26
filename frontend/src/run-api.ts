@@ -3,10 +3,12 @@ export const workTypeLabels: Record<WorkType, string> = {
   feature: 'New feature', refactor: 'Refactor', hotfix: 'Hotfix', fix: 'Bug fix',
 };
 
+export type DeviceMode = 'demo' | 'codex' | 'local';
+
 export interface DeviceStatus {
   id: string;
   name: string;
-  mode: 'demo' | 'codex';
+  mode: DeviceMode;
   connectivity: 'online' | 'offline';
   codexStatus: 'available' | 'unavailable' | 'unknown' | 'not_required';
   lastSeenAt?: string;
@@ -38,7 +40,7 @@ export interface RunSummary {
   workflowVersion: number;
   state: 'queued' | 'preparing' | 'running' | 'waiting' | 'needs_attention' | 'failed' | 'completed' | 'stopped';
   deviceStatus: DeviceStatus;
-  mode: 'demo' | 'codex';
+  mode: DeviceMode;
   version: number;
 }
 
@@ -109,7 +111,7 @@ export interface ArtifactArchive {
 
 export interface GitPreparation {
   state: 'queued' | 'preparing' | 'ready' | 'needs_attention';
-  mode: 'demo' | 'codex';
+  mode: DeviceMode;
   taskId: string;
   attemptNumber: number;
   reasonCode?: string;
@@ -141,8 +143,8 @@ export interface RunDetail extends RunSummary {
   eventsCursor: string;
   blockerCode?: string;
   blocker?: string;
-  gitPlan?: { provider: 'github'; repositoryName: string; createRepository: boolean; defaultBranch: string | null;
-    baseSource: 'dev' | 'repository_default'; baseBranch: string | null; ensureDev: boolean; workBranch: string; visibility: 'public' | null };
+  gitPlan?: { provider: 'github' | 'local'; repositoryName: string; createRepository: boolean; defaultBranch: string | null;
+    baseSource: 'dev' | 'repository_default'; baseBranch: string | null; ensureDev: boolean; workBranch: string; visibility: 'public' | 'private' | null };
   git?: GitContext;
   gitPreparation?: GitPreparation;
 }
