@@ -1,5 +1,4 @@
 export type ObjectKind = 'requirements' | 'flows' | 'agents';
-export type VerificationChannel = 'email' | 'phone';
 export type ConfigAction = 'view' | 'edit' | 'manage_members' | 'use' | 'start';
 
 export interface User {
@@ -14,24 +13,9 @@ export interface Session {
 }
 
 export interface SelfContact {
+  emailVerified: boolean;
   email: string | null;
   phone: string | null;
-}
-
-export interface VerificationReceipt {
-  status: 'verification_required';
-  requiredChannels: VerificationChannel[];
-  registrationRef: string;
-  expiresAt: string;
-}
-
-export type RegistrationReceipt = VerificationReceipt | {
-  status: 'active'; requiredChannels: []; registrationRef: null; expiresAt: null;
-};
-
-export interface RegistrationVerification {
-  status: 'verification_required' | 'active';
-  verifiedChannels: VerificationChannel[];
 }
 
 export interface ConfigSummary {
@@ -111,7 +95,7 @@ const messages: Record<string, string> = {
   ACCESS_REVOKED: 'Your editing permissions have been removed.',
   STALE_VERSION: 'This configuration has changed. Reload it before saving.',
   MEMBER_UNAVAILABLE: 'No eligible user found for this username.',
-  IDENTIFIER_UNAVAILABLE: 'This username, email or mobile phone number has already been used.',
+  IDENTIFIER_UNAVAILABLE: 'This username or email is already in use.',
   INVALID_CREDENTIALS: 'The login information is incorrect, or the account has not been activated.',
   VERIFICATION_UNAVAILABLE: 'The verification code is invalid or expired.',
   NAME_UNAVAILABLE: 'This name cannot be used.',

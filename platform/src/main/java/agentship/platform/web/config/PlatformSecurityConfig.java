@@ -62,8 +62,8 @@ public class PlatformSecurityConfig {
                 .headers(headers -> headers.contentSecurityPolicy(policy -> policy.policyDirectives(
                         "default-src 'self'; connect-src 'self' http://127.0.0.1:4781; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.GET, "/api/me", "/api/dev/registration-messages").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/register", "/api/register/verify", "/api/login", "/api/worker/pair", "/api/worker/poll", "/api/worker/jobs/*/event", "/api/worker/jobs/*/authorize-external",
+                        .requestMatchers(HttpMethod.GET, "/api/me", "/api/auth/info").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/register", "/api/auth/code", "/api/auth/reset", "/api/auth/restore", "/api/login", "/api/worker/pair", "/api/worker/poll", "/api/worker/jobs/*/event", "/api/worker/jobs/*/authorize-external",
                                 "/api/worker/archive/poll", "/api/worker/archive/authorize", "/api/worker/archive/result").permitAll()
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().permitAll())
@@ -85,7 +85,7 @@ public class PlatformSecurityConfig {
 
     private static final class SessionFilter extends OncePerRequestFilter {
         private static final Set<String> READ_METHODS = Set.of("GET", "HEAD", "OPTIONS");
-        private static final Set<String> PUBLIC_WRITES = Set.of("/api/login", "/api/register", "/api/register/verify", "/api/worker/pair");
+        private static final Set<String> PUBLIC_WRITES = Set.of("/api/login", "/api/register", "/api/auth/code", "/api/auth/reset", "/api/auth/restore", "/api/worker/pair");
         private static final int AUTH_REQUESTS_PER_MINUTE = 60;
         private final IdentityService identity;
         private final ObjectMapper json;
@@ -124,7 +124,9 @@ public class PlatformSecurityConfig {
             boolean write = !READ_METHODS.contains(request.getMethod());
             boolean publicWrite = request.getMethod().equals("POST") && PUBLIC_WRITES.contains(request.getServletPath());
             if (write) requireSameOrigin(request);
-            if (publicWrite) requireBudget(request.getRemoteAddr(), request.getServletPath());
+            if (publicWrite || "/api/account/deactivate".equals(request.getServletPath())) {
+                requireBudget(request.getRemoteAddr(), request.getServletPath());
+            }
 
             if (request.getMethod().equals("POST") && (Set.of("/api/worker/pair", "/api/worker/poll").contains(request.getServletPath())
                     || request.getServletPath().matches("/api/worker/jobs/[0-9a-fA-F-]{36}/(event|authorize-external)")
@@ -152,7 +154,7 @@ public class PlatformSecurityConfig {
             }
             String key = address + path;
             if ((!authAttempts.containsKey(key) && authAttempts.size() >= 10_000)
-                    || authAttempts.merge(key, 1, Integer::sum) > AUTH_REQUESTS_PER_MINUTE) {
+                    || authAttempts.merge(key, 1, Integer::sum) > (path.equals("/api/auth/code") ? 20 : AUTH_REQUESTS_PER_MINUTE)) {
                 throw new ApiException(429, "TOO_MANY_REQUESTS", "Too many requests, please try again later.",
                         Map.of("retryAfterSeconds", 60));
             }

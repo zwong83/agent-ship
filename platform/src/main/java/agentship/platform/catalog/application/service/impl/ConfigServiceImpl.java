@@ -40,7 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ConfigServiceImpl implements ConfigService {
-    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_-]{1,100}");
+    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_.-]{1,100}");
     private static final Set<String> PURPOSES = Set.of("view","edit","start","use");
 
     private final ConfigRepository store;

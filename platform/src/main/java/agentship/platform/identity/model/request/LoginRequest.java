@@ -1,3 +1,5 @@
 package agentship.platform.identity.model.request;
 
-public record LoginRequest(String identifier, String password) {}
+import java.util.UUID;
+
+public record LoginRequest(String identifier, String password, UUID replace) {}

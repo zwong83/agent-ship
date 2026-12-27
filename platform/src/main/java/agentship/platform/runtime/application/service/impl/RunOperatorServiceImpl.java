@@ -157,7 +157,7 @@ public class RunOperatorServiceImpl implements RunOperatorService {
         UUID target;
         if ("grant".equals(action)) {
             String username = RequestFields.text(body, "username", 100);
-            if (!username.matches("[A-Za-z0-9_-]{1,100}")) throw ApiException.invalid();
+            if (!username.matches("[A-Za-z0-9_.-]{1,100}")) throw ApiException.invalid();
             target = store.activeAccount(username.toLowerCase(Locale.ROOT));
             if (target == null) throw new ApiException(404, "NOT_FOUND", "No activated username found.");
             boolean deputy = store.isDeputy((UUID) locked.get("requirement_id"), target);
