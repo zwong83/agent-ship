@@ -62,20 +62,21 @@ type Props = {
 export function Auth({ route, navigate, onLogin }: Props) {
   const [registration, setRegistration] = useState<VerificationReceipt | null>(null);
   const [notice, setNotice] = useState('');
+  useEffect(() => { window.scrollTo(0, 0); }, [route, registration]);
   return (
     <main className="auth futuristic-shell" data-motion="enabled">
       <div className="ambient-field" aria-hidden="true"><i /><i /><span /></div>
       <section className="auth-intro" aria-labelledby="brand-title">
-        <div className="auth-brandbar"><Brand /></div>
+        <Brand />
+        <MissionScene />
         <div className="auth-story">
           <p className="eyebrow auth-kicker"><span /> MULTI-AGENT COMMAND CENTER</p>
           <h1 id="brand-title">Intelligence in motion.<br /><span>Execution in sync.</span></h1>
           <p>Specialized agents. Connected workflows.<br />Command every stage, from requirements to delivery.</p>
-          <MissionScene />
         </div>
         <p className="auth-caption"><span className="signal-dot" /> LOCAL EXECUTION <span className="caption-divider">/</span> CONNECTED INTELLIGENCE</p>
       </section>
-      <div className="auth-form">
+      <div className="auth-form" data-route={route}>
         {route === 'register' && registration
           ? <Verification receipt={registration}
               onCancel={() => setRegistration(null)}
@@ -238,8 +239,14 @@ function Credentials({ registration, notice, onRegistration, onLogin, switchRout
       </div>}
       {registration && <PasswordField label="Confirm password" name="confirmPassword" required autoComplete="new-password" disabled={!passwordReady}
           aria-invalid={mismatched} value={confirmation} onChange={event => { setConfirmation(event.target.value); setError(''); }} />}
-      <div className="actions">
-        <button className="accent" disabled={pending || (registration && !registrationReady)}>{pending ? 'Submitting…' : registration ? 'Create account' : 'Sign in'}</button>
+      <button className="accent auth-submit" disabled={pending || (registration && !registrationReady)}>
+        {pending ? 'Submitting…' : registration ? 'Create account' : 'Sign in'}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 12h16m-7-7 7 7-7 7" />
+        </svg>
+      </button>
+      <div className="auth-switch">
+        {registration ? 'Already have an account?' : 'New to AgentShip?'}
         <Button disabled={pending} onClick={switchRoute}>{registration ? 'Back to sign in' : 'Create account'}</Button>
       </div>
     </form>
