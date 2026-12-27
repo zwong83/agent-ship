@@ -9,13 +9,13 @@ actor "React 浏览器" as UI
 node "获准共享环境（Proposed）" {
   [既有 HTTPS 入口\n证书与转发边界待定] as Ingress
   [Spring Boot / MVC\nSpring Security 与业务授权] as App
-  [JDBC / HikariCP\n业务访问与短事务] as JDBC
+  [MyBatis / HikariCP\n业务访问与短事务] as Persistence
   [Flyway\n发布前数据库迁移] as Migration
   [Actuator / Micrometer\n健康、指标与脱敏日志] as Obs
   database "PostgreSQL\n业务、任务、租约、收件箱、审计" as PG
   Ingress --> App
-  App --> JDBC
-  JDBC --> PG
+  App --> Persistence
+  Persistence --> PG : PostgreSQL JDBC
   Migration --> PG
   App --> Obs
 }

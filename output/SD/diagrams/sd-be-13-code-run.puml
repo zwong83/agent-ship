@@ -2,14 +2,14 @@
 skinparam backgroundColor #F6F8FC
 skinparam shadowing false
 title SD-BE-13 一次运行的用例与事务归属
-caption To-Be · Proposed · UC-04～08 · TX 表示平台 PostgreSQL 本地事务
+caption UC-04～08 · TX 表示平台 PostgreSQL 本地事务
 
 actor 浏览器 as Browser
-participant "runtime.launch" as Launch
-participant "runtime.execution\n含 gitprep" as Execution
-participant "runtime.collaboration" as Chat
+participant "RunService" as Launch
+participant "WorkerJobService\nAgentJobService / GitOperationService" as Execution
+participant "RunOperatorService\nRunChatActionService" as Chat
 participant "Java Worker" as Worker
-participant "archive" as Archive
+participant "ArtifactArchiveService" as Archive
 database PostgreSQL as Pg
 
 Browser -> Launch : 发起运行与同机证明
@@ -31,8 +31,7 @@ Worker -> Execution : 下次轮询初始化 Agent 节点并领取
 Execution --> Worker : 可执行角色任务
 opt Agent 发问
   Worker -> Execution : 回报问题与会话
-  Execution -> Chat : 记录问题并将原任务置为待答
-  Chat -> Pg : 同一回报事务保存待答状态
+  Execution -> Pg : 同一回报事务记录问题并将原任务置为待答
   Browser -> Chat : 网页回复或取消
   Chat -> Pg : TX 3 · 当前操作者校验，问题终结与定向入队
   Worker -> Execution : 原机上线后轮询

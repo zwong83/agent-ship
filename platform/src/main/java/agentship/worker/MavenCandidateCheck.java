@@ -19,9 +19,7 @@ final class MavenCandidateCheck {
             "^\\[(?:INFO|WARNING|ERROR)] Tests run: ([0-9]{1,9}), Failures: ([0-9]{1,9}), Errors: ([0-9]{1,9}), Skipped: ([0-9]{1,9})[ \\t]*\\r?$",
             Pattern.MULTILINE);
 
-    record Result(String outcome, String detail) {}
-
-    Result run(AgentWorkspace workspace, String candidate, AgentWorkspace.Guard guard) throws Exception {
+    CandidateCheckResultRecord run(AgentWorkspace workspace, String candidate, AgentWorkspace.Guard guard) throws Exception {
         Path directory = workspace.path();
         Path cache = workspace.mavenCache();
         if (!workspace.cleanTrackedCandidate(candidate) || !Files.isRegularFile(directory.resolve("pom.xml"), LinkOption.NOFOLLOW_LINKS)) {
@@ -61,7 +59,7 @@ final class MavenCandidateCheck {
         return path;
     }
 
-    private static Result classify(JsonNode execution) {
+    private static CandidateCheckResultRecord classify(JsonNode execution) {
         if (!execution.path("exitCode").isIntegralNumber()) return unresolved("Maven did not return a checkable exit status.");
         String stdout = execution.path("stdout").asText().replaceAll("\\u001b\\[[0-9;]*m", "");
         if (stdout.length() > 65_536) return unresolved("Maven output is out of scope for verification.");
@@ -79,10 +77,10 @@ final class MavenCandidateCheck {
         if (tests <= skipped) return unresolved("There are no executed tests to verify.");
         String detail = "implement " + (tests - skipped) + " item, failed " + failures + " item, error " + errors + " item, skip " + skipped + " item.";
         int exit = execution.path("exitCode").asInt();
-        if (exit == 0 && failures + errors == 0 && stdout.contains("[INFO] BUILD SUCCESS")) return new Result("pass", detail);
-        if (exit == 1 && failures + errors > 0 && stdout.contains("[INFO] BUILD FAILURE")) return new Result("repair", detail);
+        if (exit == 0 && failures + errors == 0 && stdout.contains("[INFO] BUILD SUCCESS")) return new CandidateCheckResultRecord("pass", detail);
+        if (exit == 1 && failures + errors > 0 && stdout.contains("[INFO] BUILD FAILURE")) return new CandidateCheckResultRecord("repair", detail);
         return unresolved("Maven execution results cannot be verified as passed or test failed.");
     }
 
-    static Result unresolved(String detail) { return new Result("unresolved", detail); }
+    static CandidateCheckResultRecord unresolved(String detail) { return new CandidateCheckResultRecord("unresolved", detail); }
 }

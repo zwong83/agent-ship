@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.RunLaunchMapper">
+
+    <insert id="reserve">
+        INSERT INTO command_receipt(actor_kind,actor_account_id,scope,request_key,request_digest)
+        VALUES('account',#{actor},'run:start',#{key},#{digest})
+        ON CONFLICT(actor_kind,actor_id,scope,request_key) DO NOTHING
+    </insert>
+
+    <select id="receipt" resultType="java.util.LinkedHashMap">
+        SELECT request_digest,result_id FROM command_receipt
+        WHERE actor_kind='account' AND actor_id=#{actor} AND scope='run:start' AND request_key=#{key}
+    </select>
+
+    <insert id="createRun">
+        INSERT INTO run(id,project_id,requirement_id,workflow_id,workflow_version,initiator_id,device_id,mode,
+            work_type,github_namespace,repository_operation_key,state,current_revision,state_version,repository_id,reason_code)
+        VALUES(#{id},#{project_id},#{requirement},#{workflow},#{workflowVersion},#{actor},#{device},#{mode},#{type},#{namespace},#{repositoryKey},
+            'queued',1,1,#{repository_id},'GIT_PREPARATION_PENDING')
+    </insert>
+
+    <insert id="createRevision">
+        INSERT INTO run_requirement_revision(run_id,revision,requirement_version,title,description,recorded_by)
+        VALUES(#{id},1,#{requirementVersion},#{name},#{description},#{actor})
+    </insert>
+
+    <select id="nodes" resultType="java.util.UUID">
+        SELECT node_id FROM workflow_node WHERE workflow_id=#{workflow} AND workflow_version=#{workflowVersion}
+    </select>
+
+    <insert id="createExecution">
+        INSERT INTO node_execution(id,run_id,workflow_id,workflow_version,node_id,wave,requirement_revision,state)
+        VALUES(#{execution},#{id},#{workflow},#{workflowVersion},#{node},1,1,'blocked')
+    </insert>
+
+    <insert id="createTask">
+        INSERT INTO role_task(id,run_id,device_id,kind,requirement_revision,current_attempt)
+        VALUES(#{task},#{id},#{device},'git',1,1)
+    </insert>
+
+    <insert id="createAttempt">
+        INSERT INTO task_attempt(task_id,attempt_number,attempt_id,device_id,state,available_at)
+        VALUES(#{task},1,#{attempt},#{device},'queued',statement_timestamp())
+    </insert>
+
+    <update id="finishReceipt">
+        UPDATE command_receipt SET result_kind='run',result_id=#{run},accepted_at=statement_timestamp()
+        WHERE actor_kind='account' AND actor_id=#{actor} AND scope='run:start' AND request_key=#{key}
+    </update>
+
+    <insert id="audit">
+        INSERT INTO audit_event(id,request_id,actor_account_id,run_id,target_kind,target_id,action,outcome)
+        VALUES(#{audit},#{request},#{actor},#{id},'run',#{id},'started','accepted')
+    </insert>
+
+    <select id="lockRequirement" resultType="java.util.LinkedHashMap">
+        SELECT r.*,c.version,c.owner_id FROM requirement r JOIN configuration c ON c.id=r.id
+        WHERE r.id=#{id} FOR UPDATE OF c,r
+    </select>
+
+    <select id="isDeputy" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM configuration_deputy WHERE configuration_id=#{id}
+        AND account_id=#{actor} AND revoked_at IS NULL)
+    </select>
+
+    <select id="lockWorkflow" resultType="java.util.LinkedHashMap">
+        SELECT id FROM configuration WHERE id=#{workflow} AND kind='workflow' FOR UPDATE
+    </select>
+
+    <select id="canUseWorkflow" resultType="Boolean">
+        SELECT configuration_can_use(#{workflow},#{actor})
+    </select>
+
+    <select id="latestVersion" resultType="Long">
+        SELECT max(version) FROM workflow_version WHERE workflow_id=#{workflow} AND sealed_at IS NOT NULL
+    </select>
+
+    <select id="publicationCount" resultType="Integer">
+        SELECT count(*) FROM workflow_node WHERE workflow_id=#{workflow} AND workflow_version=#{version} AND kind='publish'
+    </select>
+
+    <select id="agents" resultType="java.util.UUID">
+        SELECT DISTINCT a.agent_config_id FROM workflow_role w JOIN agent_definition a ON a.id=w.agent_id
+        WHERE w.workflow_id=#{workflow} AND w.workflow_version=#{version} ORDER BY a.agent_config_id
+    </select>
+
+    <select id="lockAgent" resultType="java.util.LinkedHashMap">
+        SELECT id FROM configuration WHERE id=#{id} FOR UPDATE
+    </select>
+
+    <select id="canUseAgent" resultType="Boolean">
+        SELECT configuration_can_use(#{id},#{actor})
+    </select>
+
+    <select id="repositoryIntent" resultType="java.util.LinkedHashMap">
+        SELECT r.repository_operation_key,r.github_namespace,o.state FROM run r
+        LEFT JOIN external_operation o ON o.operation_key=r.repository_operation_key
+        LEFT JOIN role_task t ON t.id=o.last_authorized_task_id
+        WHERE r.requirement_id=#{requirement} AND r.mode=#{mode} AND r.repository_operation_key IS NOT NULL
+          AND (r.mode='codex' OR (r.device_id=#{device} AND (t.id IS NULL OR t.device_id=#{device})))
+        ORDER BY r.created_at DESC,r.id DESC LIMIT 1
+    </select>
+
+    <select id="otherLocalDevice" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM run r WHERE r.requirement_id=#{requirement}
+            AND r.mode='local' AND r.device_id&lt;&gt;#{device}
+            AND (r.base_commit IS NOT NULL OR r.state IN ('queued','preparing')
+                OR r.reason_code='GIT_OUTCOME_UNKNOWN'))
+    </select>
+
+    <select id="collectsRequirements" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM workflow_node WHERE workflow_id=#{workflow} AND workflow_version=#{version} AND collect_requirements)
+    </select>
+</mapper>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.catalog.infrastructure.mapper.RequirementEditMapper">
+
+    <update id="revise">
+        UPDATE requirement SET name=#{title},name_key=#{nameKey},description=#{description} WHERE id=#{requirement}
+    </update>
+
+    <update id="bumpVersion">
+        UPDATE configuration SET version=version+1,updated_at=statement_timestamp() WHERE id=#{requirement}
+    </update>
+</mapper>

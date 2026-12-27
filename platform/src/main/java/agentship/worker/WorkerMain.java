@@ -39,8 +39,8 @@ public final class WorkerMain {
     private static final int BODY_LIMIT = 16_384;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
-    private final Settings settings;
-    private State state;
+    private final WorkerSettingsRecord settings;
+    private WorkerStateRecord state;
     private PrivateKey proofKey;
     private volatile Instant lastPoll;
     private long budgetWindow;
@@ -51,10 +51,10 @@ public final class WorkerMain {
     private volatile String probedCodexStatus="unknown";
     private long lastCodexProbe;
 
-    private WorkerMain(Settings settings) { this.settings = settings; }
+    private WorkerMain(WorkerSettingsRecord settings) { this.settings = settings; }
 
     public static void main(String[] args) {
-        try { new WorkerMain(Settings.parse(args)).run(); }
+        try { new WorkerMain(WorkerSettingsRecord.parse(args)).run(); }
         catch (Exception error) {
             // Never print exception content: HTTP errors and state may contain credentials.
             System.err.println("Worker startup failed. " + startupHint(error));
@@ -65,7 +65,7 @@ public final class WorkerMain {
     private static String startupHint(Exception error) {
         if (error instanceof java.net.BindException) return "The local proof port is busy. Stop the other worker or choose another --port.";
         if (error instanceof java.net.ConnectException) return "Cannot connect to --platform. Check the server URL and startup.";
-        if (error instanceof PlatformRejection) return "Pairing rejected. Check the platform and request a fresh pairing code.";
+        if (error instanceof PlatformRejectionException) return "Pairing rejected. Check the platform and request a fresh pairing code.";
         // Only match known application messages. Do not print remote errors, paths or arguments.
         return switch (String.valueOf(error.getMessage())) {
             case "State already paired" -> "Directory already paired. Remove --pair-code and use its original platform.";
@@ -80,7 +80,7 @@ public final class WorkerMain {
     }
 
     private void run() throws Exception {
-        Path directory = settings.directory;
+        Path directory = settings.directory();
         if (Files.isSymbolicLink(directory)) throw new IOException("Symbolic state directory");
         WorkerFiles.directory(directory);
         WorkerFiles.requirePrivate(directory, true);
@@ -90,28 +90,28 @@ public final class WorkerMain {
                 WorkerFiles.permissions(lockPath, false));
              FileLock lock = channel.tryLock()) {
             if (lock == null) throw new IOException("Worker already running");
-            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1",settings.port),0);
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1",settings.port()),0);
             ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor();
             try {
                 state = readOrPair();
-                if (!state.mode.equals(settings.mode) || (settings.provider.equals("github") && !state.mode.equals("codex"))) throw new IOException("Device mode cannot be changed");
-                if (settings.executeGit) {
-                    GitProvider provider=settings.provider.equals("github")?new GitHubProvider(System.getenv("AGENTSHIP_GITHUB_TOKEN")):new LocalGitProvider(settings.directory, settings.mode);
-                    GitWorker.PlatformApi api = (path,body,key) -> post(path,body,state.token,key);
-                    gitWorker=new GitWorker(settings.directory,provider,api);
-                    if (settings.executeAgents) {
-                        agentWorker = new AgentWorker(settings.directory, provider, api, state.mode.equals("demo"));
-                        archiveWorker = new ArchiveWorker(settings.directory, provider, api);
+                if (!state.mode().equals(settings.mode()) || (settings.provider().equals("github") && !state.mode().equals("codex"))) throw new IOException("Device mode cannot be changed");
+                if (settings.executeGit()) {
+                    GitProvider provider=settings.provider().equals("github")?new GitHubProvider(System.getenv("AGENTSHIP_GITHUB_TOKEN")):new LocalGitProvider(settings.directory(), settings.mode());
+                    WorkerPlatformClient api = (path,body,key) -> post(path,body,state.token(),key);
+                    gitWorker=new GitWorker(settings.directory(),provider,api);
+                    if (settings.executeAgents()) {
+                        agentWorker = new AgentWorker(settings.directory(), provider, api, state.mode().equals("demo"));
+                        archiveWorker = new ArchiveWorker(settings.directory(), provider, api);
                     }
                 }
-                proofKey = KeyFactory.getInstance("Ed25519").generatePrivate(new PKCS8EncodedKeySpec(DeviceProofCodec.decode(state.privateKey)));
+                proofKey = KeyFactory.getInstance("Ed25519").generatePrivate(new PKCS8EncodedKeySpec(DeviceProofCodec.decode(state.privateKey())));
                 server.createContext("/",this::handle);
                 server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
                 server.start();
                 heartbeat.scheduleWithFixedDelay(this::poll,0,10,TimeUnit.SECONDS);
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> { heartbeat.shutdownNow(); closeWorkers(); server.stop(0); }));
-                System.out.println("AgentShip native program has been started and only listens to http://127.0.0.1:" + settings.port
-                        + ". Git preparation:" + settings.executeGit + ", Agent executes:" + settings.executeAgents + ".");
+                System.out.println("AgentShip native program has been started and only listens to http://127.0.0.1:" + settings.port()
+                        + ". Git preparation:" + settings.executeGit() + ", Agent executes:" + settings.executeAgents() + ".");
                 new CountDownLatch(1).await();
             } finally { heartbeat.shutdownNow(); closeWorkers(); server.stop(0); }
         }
@@ -123,27 +123,27 @@ public final class WorkerMain {
         if (archiveWorker != null) archiveWorker.close();
     }
 
-    private State readOrPair() throws Exception {
-        Path path = settings.directory.resolve("device-state.json");
+    private WorkerStateRecord readOrPair() throws Exception {
+        Path path = settings.directory().resolve("device-state.json");
         if (Files.exists(path,LinkOption.NOFOLLOW_LINKS)) {
             if (Files.isSymbolicLink(path) || !Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)
                     || Files.size(path) > BODY_LIMIT)
                 throw new IOException("Invalid state file");
             WorkerFiles.requirePrivate(path, false);
-            State saved = JSON.readValue(Files.readAllBytes(path),State.class);
-            if (!settings.origin.equals(saved.origin) || settings.pairCode != null) throw new IOException("State already paired");
-            UUID.fromString(saved.deviceId);
+            WorkerStateRecord saved = JSON.readValue(Files.readAllBytes(path),WorkerStateRecord.class);
+            if (!settings.origin().equals(saved.origin()) || settings.pairCode() != null) throw new IOException("State already paired");
+            UUID.fromString(saved.deviceId());
             return saved;
         }
-        if (settings.pairCode == null) throw new IOException("Pairing code required");
+        if (settings.pairCode() == null) throw new IOException("Pairing code required");
         var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        JsonNode paired = post("/api/worker/pair",Map.of("code",settings.pairCode,"name",settings.name,
-                "mode",settings.mode,"protocolVersion","1","proofPublicKey",DeviceProofCodec.encode(keys.getPublic().getEncoded())),null);
-        State saved = new State(settings.origin,paired.path("deviceId").asText(),paired.path("token").asText(),
-                DeviceProofCodec.encode(keys.getPrivate().getEncoded()),settings.name,settings.mode);
-        UUID.fromString(saved.deviceId);
-        if (saved.token.isBlank()) throw new IOException("Invalid pair response");
-        Path temporary = WorkerFiles.temporary(settings.directory, "device-state-");
+        JsonNode paired = post("/api/worker/pair",Map.of("code",settings.pairCode(),"name",settings.name(),
+                "mode",settings.mode(),"protocolVersion","1","proofPublicKey",DeviceProofCodec.encode(keys.getPublic().getEncoded())),null);
+        WorkerStateRecord saved = new WorkerStateRecord(settings.origin(),paired.path("deviceId").asText(),paired.path("token").asText(),
+                DeviceProofCodec.encode(keys.getPrivate().getEncoded()),settings.name(),settings.mode());
+        UUID.fromString(saved.deviceId());
+        if (saved.token().isBlank()) throw new IOException("Invalid pair response");
+        Path temporary = WorkerFiles.temporary(settings.directory(), "device-state-");
         try {
             Files.write(temporary,JSON.writeValueAsBytes(saved),StandardOpenOption.TRUNCATE_EXISTING);
             Files.move(temporary,path,StandardCopyOption.ATOMIC_MOVE);
@@ -168,7 +168,7 @@ public final class WorkerMain {
             poll.put("availableSlots", slots);
             poll.put("active", leases);
             poll.put("codexStatus", codexStatus());
-            JsonNode result=post("/api/worker/poll",poll,state.token);
+            JsonNode result=post("/api/worker/poll",poll,state.token());
             lastPoll = Instant.now();
             if(gitWorker!=null)gitWorker.receive(result);
             if(agentWorker!=null)agentWorker.receive(result);
@@ -178,8 +178,8 @@ public final class WorkerMain {
 
     private JsonNode post(String path, Object body, String token) throws Exception {return post(path,body,token,null);}
     private JsonNode post(String path, Object body, String token,String key) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create(settings.origin + path)).timeout(Duration.ofSeconds(8))
-                .header("Content-Type","application/json").header("Origin",settings.origin)
+        var request = HttpRequest.newBuilder(URI.create(settings.origin() + path)).timeout(Duration.ofSeconds(8))
+                .header("Content-Type","application/json").header("Origin",settings.origin())
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)));
         if(key!=null)request.header("Idempotency-Key",key);
         if (token != null) request.header("Authorization","Bearer " + token);
@@ -191,7 +191,7 @@ public final class WorkerMain {
             if (List.of(400,401,403,404,409,422).contains(status)) {
                 String code=null;
                 try {code=JSON.readTree(bytes).path("error").path("code").asText();}catch(IOException ignored){}
-                throw new PlatformRejection(status,code);
+                throw new PlatformRejectionException(status,code);
             }
             if (status < 200 || status >= 300 || bytes.length > 1_048_576)throw new IOException("Platform request unavailable");
             return JSON.readTree(bytes);
@@ -202,10 +202,10 @@ public final class WorkerMain {
         try (exchange) {
             String origin = exchange.getRequestHeaders().getFirst("Origin");
             String host = exchange.getRequestHeaders().getFirst("Host");
-            if (!settings.origin.equals(origin) || !("127.0.0.1:" + settings.port).equals(host)) {
+            if (!settings.origin().equals(origin) || !("127.0.0.1:" + settings.port()).equals(host)) {
                 send(exchange,403,Map.of("error",Map.of("code","FORBIDDEN","message","The request source does not match."))); return;
             }
-            exchange.getResponseHeaders().set("Access-Control-Allow-Origin",settings.origin);
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin",settings.origin());
             exchange.getResponseHeaders().set("Vary","Origin");
             exchange.getResponseHeaders().set("Cache-Control","no-store");
             exchange.getResponseHeaders().set("X-Content-Type-Options","nosniff");
@@ -227,9 +227,9 @@ public final class WorkerMain {
             }
             if (!budget()) { send(exchange,429,Map.of("error",Map.of("code","TOO_MANY_REQUESTS"))); return; }
             if (path.equals("/status") && exchange.getRequestMethod().equals("GET")) {
-                send(exchange,200,Map.of("deviceId",state.deviceId,"name",state.name,"mode",state.mode,
+                send(exchange,200,Map.of("deviceId",state.deviceId(),"name",state.name(),"mode",state.mode(),
                         "connectivity",online() ? "online" : "offline","codexStatus",codexStatus(),
-                        "executeGit", settings.executeGit, "executeAgents", settings.executeAgents)); return;
+                        "executeGit", settings.executeGit(), "executeAgents", settings.executeAgents())); return;
             }
             if (!path.equals("/proof") || !exchange.getRequestMethod().equals("POST")) {
                 send(exchange,405,Map.of("error",Map.of("code","METHOD_NOT_ALLOWED"))); return;
@@ -248,8 +248,8 @@ public final class WorkerMain {
                 if (DeviceProofCodec.decode(nonce).length < 16) throw new IllegalArgumentException();
                 Instant expiry = Instant.parse(challenge.path("expiresAt").asText());
                 if (!expiry.isAfter(Instant.now()) || expiry.isAfter(Instant.now().plusSeconds(180))) throw new IllegalArgumentException();
-                String signature = DeviceProofCodec.sign(proofKey,DeviceProofCodec.message(UUID.fromString(state.deviceId),id,nonce,settings.origin));
-                send(exchange,200,Map.of("deviceId",state.deviceId,"challengeId",id,"signature",signature));
+                String signature = DeviceProofCodec.sign(proofKey,DeviceProofCodec.message(UUID.fromString(state.deviceId()),id,nonce,settings.origin()));
+                send(exchange,200,Map.of("deviceId",state.deviceId(),"challengeId",id,"signature",signature));
             } catch (Exception error) { send(exchange,400,Map.of("error",Map.of("code","INVALID_REQUEST","message","The device challenge is invalid or expired."))); }
         }
     }
@@ -260,9 +260,9 @@ public final class WorkerMain {
         return ++budgetCount <= 120;
     }
     private boolean online() { return lastPoll != null && lastPoll.isAfter(Instant.now().minusSeconds(30)); }
-    private String codexStatus() { return state.mode.equals("demo") ? "not_required" : probedCodexStatus; }
+    private String codexStatus() { return state.mode().equals("demo") ? "not_required" : probedCodexStatus; }
     private void probeCodex() {
-        if(state.mode.equals("demo") || System.currentTimeMillis()-lastCodexProbe<60_000)return;
+        if(state.mode().equals("demo") || System.currentTimeMillis()-lastCodexProbe<60_000)return;
         lastCodexProbe=System.currentTimeMillis();
         try {
             Process process=WorkerProcesses.isolated(new ProcessBuilder("codex","--version")).redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -277,40 +277,5 @@ public final class WorkerMain {
         exchange.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
         exchange.sendResponseHeaders(status,bytes.length);
         exchange.getResponseBody().write(bytes);
-    }
-
-    public record State(String origin, String deviceId, String token, String privateKey, String name, String mode) {}
-    private record Settings(String origin, Path directory, String pairCode, int port, String name, String mode,
-                            boolean executeGit, boolean executeAgents, String provider) {
-        static Settings parse(String[] arguments) {
-            Map<String,String> values = new HashMap<>();
-            for (int i=0;i<arguments.length;i++) {
-                if (arguments[i].equals("--worker")) continue;
-                if (List.of("--execute-git", "--execute-agents").contains(arguments[i])) {
-                    if (values.put(arguments[i], "true") != null) throw new IllegalArgumentException();
-                    continue;
-                }
-                String key = arguments[i];
-                if (!List.of("--platform","--state-dir","--pair-code","--port","--name","--mode","--git-provider").contains(key)
-                        || i+1 >= arguments.length || values.put(key,arguments[++i]) != null) throw new IllegalArgumentException();
-            }
-            String origin = DeviceProofCodec.normalizeOrigin(values.getOrDefault("--platform","http://127.0.0.1:4173"));
-            URI uri = URI.create(origin);
-            if ("http".equals(uri.getScheme()) && !List.of("127.0.0.1","localhost","[::1]").contains(uri.getHost()))
-                throw new IllegalArgumentException("Platform origins outside loopback require HTTPS");
-            if (!values.containsKey("--state-dir")) throw new IllegalArgumentException("An explicit state directory is required");
-            int port = Integer.parseInt(values.getOrDefault("--port","4781"));
-            String mode = values.getOrDefault("--mode","demo"), name = values.getOrDefault("--name","My computer");
-            if (port < 1024 || port > 65535 || name.isBlank() || name.length() > 120 || !List.of("demo","codex","local").contains(mode)) throw new IllegalArgumentException();
-            boolean executeGit=values.containsKey("--execute-git");
-            boolean executeAgents=values.containsKey("--execute-agents");
-            if (executeAgents && !executeGit) throw new IllegalArgumentException();
-            String provider=values.getOrDefault("--git-provider",mode.equals("codex")?"github":mode);
-            if (mode.equals("codex") && provider.equals("local")) mode = "local";
-            if (!provider.equals(mode.equals("codex") ? "github" : mode)) throw new IllegalArgumentException();
-            if (executeGit && provider.equals("github") && System.getenv().getOrDefault("AGENTSHIP_GITHUB_TOKEN","").isBlank())
-                throw new IllegalArgumentException("GitHub token required");
-            return new Settings(origin,Path.of(values.get("--state-dir")).toAbsolutePath().normalize(),values.get("--pair-code"),port,name,mode,executeGit,executeAgents,provider);
-        }
     }
 }

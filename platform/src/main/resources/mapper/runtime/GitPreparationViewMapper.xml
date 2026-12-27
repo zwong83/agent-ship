@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.GitPreparationViewMapper">
+
+    <select id="task" resultType="java.util.LinkedHashMap">
+        SELECT t.id,t.current_attempt,a.state,a.reason_code FROM role_task t JOIN task_attempt a ON a.task_id=t.id
+        AND a.attempt_number=t.current_attempt WHERE t.run_id=#{run} AND t.kind='git'
+    </select>
+
+    <select id="operations" resultType="java.util.LinkedHashMap">
+        SELECT o.*, (SELECT max(e.observed_at) FROM operation_evidence e WHERE e.operation_id=o.id) AS observed_at
+        FROM external_operation o WHERE o.operation_key=#{key}
+    </select>
+</mapper>

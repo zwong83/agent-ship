@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.SchedulingMapper">
+
+    <select id="initializationCandidates" resultType="java.util.LinkedHashMap">
+        SELECT r.id, r.requirement_id FROM run r
+        WHERE r.device_id=#{device} AND r.finished_at IS NULL AND r.base_commit IS NOT NULL
+          AND (r.state='waiting' AND r.reason_code='AGENT_EXECUTION_PENDING'
+            OR r.state='needs_attention' AND r.reason_code='AGENT_REPAIR_REQUIRED' AND EXISTS (
+              SELECT 1 FROM check_cycle c WHERE c.run_id=r.id AND c.state='repair' AND NOT EXISTS (
+                SELECT 1 FROM repair_round rr WHERE (rr.run_id,rr.check_node_id,rr.triggering_wave)=
+                    (c.run_id,c.check_node_id,c.current_wave))))
+          AND EXISTS (SELECT 1 FROM role_task t JOIN task_attempt a
+            ON (a.task_id,a.attempt_number)=(t.id,t.current_attempt)
+            WHERE t.run_id=r.id AND t.kind='git' AND a.state='succeeded')
+        ORDER BY r.requirement_id, r.id LIMIT 32
+    </select>
+
+    <update id="completeExecution">
+        UPDATE node_execution SET state='complete', started_at=statement_timestamp(),
+            requirement_revision=#{revision} WHERE id=#{execution} AND started_at IS NULL
+    </update>
+
+    <update id="completeRun">
+        UPDATE run SET state='completed',reason_code=NULL,finished_at=statement_timestamp(),
+            state_version=state_version+1 WHERE id=#{run} AND finished_at IS NULL
+    </update>
+
+    <update id="ready">
+        UPDATE node_execution SET state='ready' WHERE id=#{execution} AND state='blocked'
+    </update>
+
+    <select id="roles" resultType="java.util.LinkedHashMap">
+        SELECT w.agent_id,w.agent_version,w.role,w.ordinal,t.id AS task_id,a.state,a.reason_code,a.disposition
+        FROM workflow_role w
+        LEFT JOIN role_task t ON t.execution_id=#{execution} AND t.agent_id=w.agent_id
+        LEFT JOIN task_attempt a ON (a.task_id,a.attempt_number)=(t.id,t.current_attempt)
+        WHERE (w.workflow_id,w.workflow_version,w.node_id)=(#{workflow},#{version},#{node})
+        ORDER BY CASE w.role WHEN 'subagent' THEN 0 ELSE 1 END,w.ordinal
+    </select>
+
+    <update id="nodeState">
+        UPDATE node_execution SET state=#{state} WHERE id=#{execution}
+    </update>
+
+    <select id="checkBlocker" resultType="String">
+        SELECT reason_code FROM check_wave WHERE run_id=#{run} AND check_node_id=#{node} AND wave=#{wave} AND reason_code IS NOT NULL
+    </select>
+
+    <insert id="queueTask">
+        INSERT INTO role_task(id,run_id,device_id,execution_id,workflow_id,workflow_version,node_id,
+            agent_id,agent_version,role,kind,requirement_revision,current_attempt)
+        VALUES(#{task},#{run},#{device},#{execution},#{workflow},#{version},#{node},#{agent},#{agentVersion},#{role},#{kind},#{revision},1)
+    </insert>
+
+    <insert id="queueAttempt">
+        INSERT INTO task_attempt(task_id,attempt_number,attempt_id,device_id,state,available_at)
+        VALUES(#{task},1,#{attempt},#{device},'queued',statement_timestamp())
+    </insert>
+
+    <update id="updateRun">
+        UPDATE run SET state=#{state},reason_code=#{reason},state_version=state_version+1 WHERE id=#{run}
+    </update>
+
+    <select id="prerequisites" resultType="agentship.platform.runtime.model.record.NodeDependencyRecord">
+        SELECT node_id,prerequisite_node_id FROM workflow_dependency
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY prerequisite_node_id
+    </select>
+
+    <select id="nodes" resultType="agentship.platform.runtime.model.record.NodeExecutionRecord">
+        SELECT n.node_id,n.kind,n.collect_requirements,n.agent_order,s.ordinal AS stage_ordinal,e.id,e.wave,e.state,
+            e.requirement_revision,m.check_node_id,m.outcome,c.state AS check_outcome,own.state AS cycle_state
+        FROM workflow_node n JOIN workflow_stage s USING (workflow_id,workflow_version,stage_id)
+        JOIN node_execution e ON (e.workflow_id,e.workflow_version,e.node_id)=(n.workflow_id,n.workflow_version,n.node_id)
+        LEFT JOIN workflow_route_node m ON (m.workflow_id,m.workflow_version,m.node_id)=(n.workflow_id,n.workflow_version,n.node_id)
+        LEFT JOIN check_cycle c ON c.run_id=e.run_id AND c.check_node_id=m.check_node_id
+        LEFT JOIN check_cycle own ON own.run_id=e.run_id AND own.check_node_id=e.node_id
+        WHERE e.run_id=#{run} AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE x.run_id=e.run_id AND x.node_id=e.node_id)
+        ORDER BY s.ordinal,n.ordinal
+    </select>
+</mapper>

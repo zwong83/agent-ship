@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.archive.infrastructure.mapper.ArchiveMapper">
+
+    <sql id="entryColumns">
+        artifact_id,run_id,approved_by,approved_at,state,epoch,lease_until,export_commit,reason_code
+    </sql>
+
+    <insert id="approve">
+        INSERT INTO artifact_archive(artifact_id,run_id,device_id,approved_by)
+        VALUES(#{artifact},#{run},#{device},#{actor})
+        ON CONFLICT(artifact_id) DO UPDATE SET state='queued',approved_by=#{actor},
+            approved_at=statement_timestamp(),available_at=statement_timestamp(),reason_code=NULL,epoch=NULL,lease_until=NULL
+        WHERE artifact_archive.state='failed' AND artifact_archive.export_commit IS NULL AND
+            artifact_archive.approved_at=CAST(#{retryAt} AS timestamptz) AND
+            artifact_archive.reason_code IN ('ARCHIVE_SOURCE_UNAVAILABLE','ARCHIVE_TARGET_UNAVAILABLE','ARCHIVE_GRANT_REQUIRED')
+    </insert>
+
+    <insert id="auditApproval">
+        INSERT INTO audit_event(id,request_id,actor_account_id,run_id,target_kind,target_id,action,outcome)
+        VALUES(#{id},#{request},#{actor},#{run},'artifact',#{artifact},'approve_archive','accepted')
+    </insert>
+
+    <select id="read" resultType="agentship.platform.archive.model.record.ArchiveEntryRecord">
+        SELECT <include refid="entryColumns"/> FROM artifact_archive WHERE artifact_id=#{artifact}
+    </select>
+
+    <select id="readVisible" resultType="agentship.platform.archive.model.record.ArchiveEntryRecord">
+        SELECT <include refid="entryColumns"/> FROM artifact_archive WHERE run_id=#{run} AND artifact_id IN <foreach collection="artifacts" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
+    <select id="candidates" resultType="agentship.platform.archive.model.record.ArchiveCandidateRecord">
+        SELECT a.artifact_id,a.run_id,r.requirement_id FROM artifact_archive a JOIN run r ON r.id=a.run_id
+        WHERE a.device_id=#{device} AND ((a.state IN ('queued','unknown') AND a.available_at&lt;=statement_timestamp())
+            OR a.state='leased' AND a.lease_until&lt;=statement_timestamp())
+        ORDER BY a.available_at,a.artifact_id LIMIT 8
+    </select>
+
+    <select id="lockSource" resultType="agentship.platform.archive.model.record.ArchiveSourceRowRecord">
+        SELECT a.artifact_id,a.run_id,a.approved_by,a.approved_at,a.state,a.epoch,a.lease_until,a.export_commit,a.reason_code,
+            p.commit_id,p.source_ref,p.content_digest FROM artifact_archive a JOIN artifact p ON p.id=a.artifact_id
+        WHERE a.artifact_id=#{artifact} AND a.device_id=#{device} AND
+            ((a.state IN ('queued','unknown') AND a.available_at&lt;=statement_timestamp())
+            OR a.state='leased' AND a.lease_until&lt;=statement_timestamp()) FOR UPDATE OF a
+    </select>
+
+    <select id="lease" resultType="agentship.platform.archive.model.record.ArchiveLeaseRecord" affectData="true" flushCache="true">
+        UPDATE artifact_archive SET state='leased',epoch=nextval('task_lease_epoch'),
+            lease_until=statement_timestamp()+interval '75 seconds' WHERE artifact_id=#{artifact}
+        RETURNING epoch,lease_until
+    </select>
+
+    <select id="ownedRun" resultType="java.util.UUID">
+        SELECT run_id FROM artifact_archive WHERE artifact_id=#{artifact} AND device_id=#{device}
+    </select>
+
+    <select id="lockOwned" resultType="agentship.platform.archive.model.record.ArchiveEntryRecord">
+        SELECT <include refid="entryColumns"/> FROM artifact_archive WHERE artifact_id=#{artifact} AND device_id=#{device} FOR UPDATE
+    </select>
+
+    <update id="pinCommit">
+        UPDATE artifact_archive SET export_commit=#{commit} WHERE artifact_id=#{artifact}
+    </update>
+
+    <update id="failed">
+        UPDATE artifact_archive SET state='failed',reason_code=#{reason} WHERE artifact_id=#{artifact}
+    </update>
+
+    <update id="unknown">
+        UPDATE artifact_archive SET state='unknown',reason_code='ARCHIVE_RESULT_UNKNOWN',
+            available_at=statement_timestamp()+interval '30 seconds' WHERE artifact_id=#{artifact}
+    </update>
+
+    <update id="succeeded">
+        UPDATE artifact_archive SET state='succeeded',reason_code=NULL,confirmed_at=statement_timestamp()
+        WHERE artifact_id=#{artifact}
+    </update>
+</mapper>

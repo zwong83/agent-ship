@@ -1,6 +1,7 @@
 package agentship.platform.runtime.application.query;
 
-import agentship.platform.web.ApiProblem;
+import agentship.platform.runtime.model.record.RunCursorPositionRecord;
+import agentship.platform.web.exception.ApiException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -16,12 +17,10 @@ import javax.crypto.spec.SecretKeySpec;
 import org.springframework.stereotype.Component;
 
 @Component
-class RunCursor {
+public class RunCursor {
     private final byte[] key = new SecureRandom().generateSeed(32);
 
-    record Position(String name, UUID id) {}
-
-    Position decode(String token, String scope) {
+    public RunCursorPositionRecord decode(String token, String scope) {
         if (token == null) {
             return null;
         }
@@ -42,7 +41,7 @@ class RunCursor {
                 if (!scope.equals(input.readUTF())) {
                     throw expired();
                 }
-                Position position = new Position(input.readUTF(),new UUID(input.readLong(),input.readLong()));
+                RunCursorPositionRecord position = new RunCursorPositionRecord(input.readUTF(),new UUID(input.readLong(),input.readLong()));
                 if (input.read() != -1) {
                     throw expired();
                 }
@@ -53,7 +52,7 @@ class RunCursor {
         }
     }
 
-    String encode(String scope, Position position) {
+    public String encode(String scope, RunCursorPositionRecord position) {
         try (var buffer = new ByteArrayOutputStream(); var output = new DataOutputStream(buffer)) {
             output.writeUTF(scope);
             output.writeUTF(position.name());
@@ -77,7 +76,7 @@ class RunCursor {
         }
     }
 
-    private static ApiProblem expired() {
-        return new ApiProblem(410,"CURSOR_EXPIRED","Pagination has expired, please try again");
+    private static ApiException expired() {
+        return new ApiException(410,"CURSOR_EXPIRED","Pagination has expired, please try again");
     }
 }

@@ -1,6 +1,6 @@
 # Running AgentShip on this Windows computer
 
-The current website uses React, TypeScript, Java 21, Spring Boot, and PostgreSQL.
+The current website uses React, TypeScript, Java 21, Spring Boot, MyBatis, and PostgreSQL.
 The Node application in `src/` and `web/` is a historical prototype.
 
 ## Start the current website

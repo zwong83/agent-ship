@@ -88,7 +88,7 @@ final class AgentWorkspace {
     String checkGitDiff(String candidate) throws Exception {
         if (!matchesCheckCandidate(candidate) || !revision().equals(candidate)) return "unresolved";
         String base = commit(input.path("git").path("baseCommit").asText());
-        GitResult result = runGit(directory, "-c", "core.whitespace=blank-at-eol,blank-at-eof,space-before-tab",
+        GitResultRecord result = runGit(directory, "-c", "core.whitespace=blank-at-eol,blank-at-eof,space-before-tab",
                 "diff", "--check", "--no-ext-diff", "--no-textconv", "--no-color", base, candidate,
                 "--", ".", ":(exclude).agentship-results/**");
         return switch (result.exitCode()) {
@@ -117,7 +117,7 @@ final class AgentWorkspace {
             git(directory, "fetch", "--no-tags", source.toString(), base);
         } else if (provider instanceof GitHubProvider github && repo.path("provider").asText().equals("github")) {
             String requirement = UUID.fromString(input.path("requirementId").asText()).toString();
-            GitProvider.Repository verified = github.findRepository(name, requirement, false);
+            GitRepositoryRecord verified = github.findRepository(name, requirement, false);
             if (verified == null || !verified.repositoryId().equals(repo.path("repositoryId").asText())) {
                 throw new IOException("Repository identity mismatch");
             }
@@ -129,7 +129,7 @@ final class AgentWorkspace {
         git(directory, "checkout", "--detach", base);
         try {
             mergeInputs(coordinator);
-        } catch (ArtifactConflict conflict) {
+        } catch (ArtifactConflictException conflict) {
             if (!coordinator || !writable || !textConflicts()) throw conflict;
         }
     }
@@ -143,12 +143,12 @@ final class AgentWorkspace {
 
     private void merge(JsonNode references) throws Exception {
         for (JsonNode reference : references) {
-            Artifact source = resolve(reference);
+            WorkspaceArtifactRecord source = resolve(reference);
             git(directory, "fetch", "--no-tags", source.repository().toString(), source.commit());
             try {
                 git(directory, "merge", "--no-edit", source.commit());
             } catch (IOException failure) {
-                if (Files.exists(directory.resolve(".git/MERGE_HEAD"), LinkOption.NOFOLLOW_LINKS)) throw new ArtifactConflict();
+                if (Files.exists(directory.resolve(".git/MERGE_HEAD"), LinkOption.NOFOLLOW_LINKS)) throw new ArtifactConflictException();
                 throw failure;
             }
         }
@@ -161,7 +161,7 @@ final class AgentWorkspace {
         for (String field : List.of("upstreamArtifacts", "siblingArtifacts")) {
             context.append("\n").append(field).append(":\n");
             for (JsonNode reference : input.path(field)) {
-                Artifact source = resolve(reference);
+                WorkspaceArtifactRecord source = resolve(reference);
                 String content = new String(source.content(), StandardCharsets.UTF_8);
                 context.append(source.path()).append("\n");
                 if (content.length() > excerptLimit) {
@@ -184,7 +184,7 @@ final class AgentWorkspace {
         byte[] content = artifact.getBytes(StandardCharsets.UTF_8);
         if (artifact.isBlank() || content.length > MAX_ARTIFACT) throw new IOException("Invalid artifact");
         if (merging()) {
-            if (!coordinator || !includeChanges) throw new ArtifactConflict();
+            if (!coordinator || !includeChanges) throw new ArtifactConflictException();
             resolveTextConflicts();
             mergeInputs(true);
         }
@@ -221,7 +221,7 @@ final class AgentWorkspace {
                 "repositoryId", git.path("repository").path("repositoryId").asText());
     }
 
-    private Artifact resolve(JsonNode reference) throws Exception {
+    private WorkspaceArtifactRecord resolve(JsonNode reference) throws Exception {
         var match = REF.matcher(reference.path("sourceRef").asText());
         if (!match.matches() || !run.equals(match.group(1))) throw new IOException("Invalid artifact scope");
         String sourceTask = UUID.fromString(match.group(2)).toString();
@@ -240,7 +240,7 @@ final class AgentWorkspace {
         if (content.length > MAX_ARTIFACT || !digest(content).equals(reference.path("contentDigest").asText())) {
             throw new IOException("Artifact digest mismatch");
         }
-        return new Artifact(source, sourceCommit, sourcePath, content);
+        return new WorkspaceArtifactRecord(source, sourceCommit, sourcePath, content);
     }
 
     private boolean merging() { return Files.isRegularFile(directory.resolve(".git/MERGE_HEAD"), LinkOption.NOFOLLOW_LINKS); }
@@ -261,9 +261,9 @@ final class AgentWorkspace {
 
     private void resolveTextConflicts() throws Exception {
         List<String> paths = conflictPaths();
-        if (paths.isEmpty()) throw new ArtifactConflict();
+        if (paths.isEmpty()) throw new ArtifactConflictException();
         for (String path : paths) {
-            if (hasMarkers(conflictContent(path))) throw new ArtifactConflict();
+            if (hasMarkers(conflictContent(path))) throw new ArtifactConflictException();
         }
         for (String path : paths) git(directory, "add", "--", path);
         git(directory, "commit", "--no-edit");
@@ -271,11 +271,11 @@ final class AgentWorkspace {
 
     private String conflictContent(String relative) throws IOException {
         Path file = directory.resolve(relative).normalize();
-        if (!file.startsWith(directory) || file.equals(directory)) throw new ArtifactConflict();
+        if (!file.startsWith(directory) || file.equals(directory)) throw new ArtifactConflictException();
         for (Path parent = file.getParent(); !parent.equals(directory); parent = parent.getParent()) {
-            if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) throw new ArtifactConflict();
+            if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) throw new ArtifactConflictException();
         }
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_ARTIFACT) throw new ArtifactConflict();
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_ARTIFACT) throw new ArtifactConflictException();
         return Files.readString(file);
     }
 
@@ -284,12 +284,12 @@ final class AgentWorkspace {
     }
 
     private byte[] git(Path repository, String... arguments) throws Exception {
-        GitResult result = runGit(repository, arguments);
-        if (result.exitCode() != 0) throw new GitFailure();
+        GitResultRecord result = runGit(repository, arguments);
+        if (result.exitCode() != 0) throw new GitFailureException();
         return result.output();
     }
 
-    private GitResult runGit(Path repository, String... arguments) throws Exception {
+    private GitResultRecord runGit(Path repository, String... arguments) throws Exception {
         guard.check();
         List<String> command = new ArrayList<>(List.of("git", "-c", "core.longpaths=true", "-C", repository.toString(), "-c", "core.hooksPath=/dev/null",
                 "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "http.followRedirects=false", "-c", "credential.helper="));
@@ -335,8 +335,8 @@ final class AgentWorkspace {
             }
             byte[] output = read.get(2, TimeUnit.SECONDS);
             if (output.length > MAX_ARTIFACT) throw new IOException("Git workspace output exceeds limit");
-            if (process.exitValue() != 0 && overflow.get(2, TimeUnit.SECONDS)) throw new GitPathTooLong();
-            return new GitResult(process.exitValue(), output);
+            if (process.exitValue() != 0 && overflow.get(2, TimeUnit.SECONDS)) throw new GitPathTooLongException();
+            return new GitResultRecord(process.exitValue(), output);
         } catch (ExecutionException unreadable) {
             throw new IOException("Git workspace output unavailable");
         } finally {
@@ -358,9 +358,8 @@ final class AgentWorkspace {
     private static String digest(byte[] content) throws Exception {
         return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
     }
-    private record Artifact(Path repository, String commit, String path, byte[] content) {}
-    private record GitResult(int exitCode, byte[] output) {}
-    static final class GitPathTooLong extends IOException {}
-    static final class GitFailure extends IOException {}
-    static final class ArtifactConflict extends IOException {}
+
+    static final class GitPathTooLongException extends IOException {}
+    static final class GitFailureException extends IOException {}
+    static final class ArtifactConflictException extends IOException {}
 }

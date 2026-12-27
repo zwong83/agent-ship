@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.RunAttemptHistoryMapper">
+
+    <sql id="ARTIFACTS">
+        SELECT a.id,a.kind,a.run_id,e.node_id,e.wave,a.attempt_id,a.requirement_revision,a.mode,
+            a.created_at,a.title,a.source_ref,p.provider_repository_id,a.work_branch,a.commit_id,
+            a.candidate_ref,a.test_outcome,a.content_digest
+        FROM artifact a JOIN node_execution e ON e.id=a.execution_id
+        LEFT JOIN repository p ON p.id=a.repository_id WHERE a.run_id=#{run}
+    </sql>
+
+    <select id="attempts" resultType="agentship.platform.runtime.model.record.RunAttemptRecord">
+        SELECT t.id AS task_id,a.attempt_id,a.attempt_number,t.kind,a.state,e.node_id,e.wave,d.role_key,v.display_name,
+            CASE WHEN e.id IS NULL OR e.started_at IS NOT NULL THEN t.requirement_revision END AS input_revision,
+            (e.id IS NULL OR e.started_at IS NOT NULL) AND t.requirement_revision&lt;r.current_revision AS old_revision,
+            a.reason_code,a.disposition,
+            ARRAY(SELECT f.id FROM artifact f WHERE f.task_id=t.id AND f.attempt_id=a.attempt_id ORDER BY f.created_at,f.id) AS artifact_ids
+        FROM role_task t JOIN task_attempt a ON a.task_id=t.id JOIN run r ON r.id=t.run_id
+        LEFT JOIN node_execution e ON e.id=t.execution_id
+        LEFT JOIN agent_definition d ON d.id=t.agent_id
+        LEFT JOIN agent_version v ON (v.agent_id,v.version)=(t.agent_id,t.agent_version)
+        WHERE t.run_id=#{run} AND (CAST(#{node} AS uuid) IS NULL OR e.node_id=#{node})
+            AND (CAST(#{task} AS uuid) IS NULL OR t.id=#{task})
+        <if test="afterTask != null">AND (t.id,a.attempt_number) &gt; (#{afterTask},#{afterAttempt})</if>
+        ORDER BY t.id,a.attempt_number LIMIT #{limit}
+    </select>
+
+    <select id="operatorActions" resultType="agentship.platform.runtime.model.record.OperatorActionRecord">
+        SELECT e.target_id AS attempt_id,'retry' AS action,e.occurred_at AS operated_at,p.display_name
+        FROM audit_event e JOIN account p ON p.id=e.actor_account_id
+        WHERE e.run_id=#{run} AND e.target_kind='task_attempt' AND e.target_id IN <foreach collection="attempts" item="id" open="(" separator="," close=")">#{id}</foreach>
+            AND e.action='retry' AND e.outcome='accepted'
+        UNION ALL
+        SELECT a.attempt_id,'skip',a.disposed_at,p.display_name
+        FROM task_attempt a JOIN role_task t ON t.id=a.task_id JOIN account p ON p.id=a.disposed_by
+        WHERE t.run_id=#{run} AND a.attempt_id IN <foreach collection="attempts" item="id" open="(" separator="," close=")">#{id}</foreach> AND a.disposition='skipped'
+        ORDER BY operated_at,action
+    </select>
+
+    <select id="artifacts" resultType="agentship.platform.runtime.model.record.AttemptArtifactRecord">
+        <include refid="ARTIFACTS"/>
+        <if test="afterTime != null">AND (a.created_at,a.id) &gt; (#{afterTime},#{afterId})</if>
+        ORDER BY a.created_at,a.id LIMIT #{limit}
+    </select>
+
+    <select id="artifact" resultType="agentship.platform.runtime.model.record.AttemptArtifactRecord">
+        <include refid="ARTIFACTS"/>
+        AND a.id=#{artifact}
+    </select>
+
+    <select id="activeSession" resultType="Boolean">
+        SELECT active_browser_session(#{actor},#{session})
+    </select>
+
+    <select id="visibleRun" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM run r JOIN configuration c ON c.id=r.requirement_id
+            WHERE r.id=#{run} AND (c.owner_id=#{actor} OR EXISTS(SELECT 1 FROM configuration_deputy d
+                WHERE d.configuration_id=c.id AND d.account_id=#{actor} AND d.revoked_at IS NULL)))
+    </select>
+</mapper>

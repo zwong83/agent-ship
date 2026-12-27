@@ -2,6 +2,8 @@
 
 状态为 Proposed。以 [BRD v0.57](../BRD/AgentShip/BRD-AgentShip.md)、[PRD v0.5](../PRD/PRD-AgentShip.md) 和 [SA v0.5](../SA/SA-AgentShip.md) 为基线。范围覆盖 UC-01～08。PostgreSQL 持有共享业务状态，设备只暂存待回报结果与本地恢复材料。本文负责物理模型和关键事务，授权与外部协议分别见 [后端设计](SD-AgentShip-backend.md) 和 [集成设计](SD-AgentShip-integration.md)。
 
+持久化实现采用 [MyBatis Mapper 与 XML](../../platform/src/main/resources/mapper)，数据访问规则见 [后端持久化决策](SD-AgentShip-backend.md#平台持久化决策)。下文的锁、事务和版本边界保持不变。数据库对象仍由 [Flyway 脚本](../../platform/src/main/resources/db/migration) 管理。Mapper 变更不要求重建数据库或回填业务数据。
+
 ## SD-D01 账号、项目、配置和版本
 
 ![SD-D01 账号、项目与配置版本](diagrams/sd-data-01.svg)

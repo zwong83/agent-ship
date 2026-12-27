@@ -1,4 +1,6 @@
-package agentship.platform.config;
+package agentship.platform.catalog.controller;
+
+import agentship.platform.catalog.application.service.impl.LocalSkillCatalogServiceImpl;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,7 +21,7 @@ public final class LocalSkillCatalogCheck {
         write(first, "duplicate-key", "name: duplicate\nname: other\ndescription: Invalid");
         write(first, "huge", "name: enormous\ndescription: " + "x".repeat(40000));
         write(first, "references/ignored", "name: hidden-agent\ndescription: Ignore reference examples");
-        var catalog = new LocalSkillCatalog(true, List.of(first, second));
+        var catalog = new LocalSkillCatalogServiceImpl(true, List.of(first, second));
         var result = catalog.read(true);
         check(result.status().equals("available") && result.items().size() == 2, "Discovery and deduplication");
         check(result.skipped() == 4 && !result.truncated(), "Malformed YAML and bounded reads");
@@ -28,8 +30,8 @@ public final class LocalSkillCatalogCheck {
         check(result.items().get(1).description().equals("API: contracts"), "Quoted YAML");
         check(!result.toString().contains("PRIVATE BODY") && !result.toString().contains(root.toString()), "No body or filesystem path exposed");
         check(catalog.read(false).items().isEmpty(), "Remote requests disabled");
-        check(new LocalSkillCatalog(false, List.of(first)).read(true).status().equals("unavailable"), "Feature disabled by default");
-        check(new LocalSkillCatalog(true, List.of(root.resolve("missing"))).read(true).items().isEmpty(), "Missing library");
+        check(new LocalSkillCatalogServiceImpl(false, List.of(first)).read(true).status().equals("unavailable"), "Feature disabled by default");
+        check(new LocalSkillCatalogServiceImpl(true, List.of(root.resolve("missing"))).read(true).items().isEmpty(), "Missing library");
         var controller = new LocalSkillController(catalog);
         check(controller.list(request("127.0.0.1", null)).items().size() == 2, "Direct IPv4 loopback");
         check(controller.list(request("::1", null)).items().size() == 2, "Direct IPv6 loopback");

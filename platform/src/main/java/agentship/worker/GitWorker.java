@@ -7,10 +7,9 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,16 +19,15 @@ import java.util.concurrent.Executors;
 
 /** One durable Git job at a time; heartbeat ownership stays in WorkerMain. */
 final class GitWorker implements AutoCloseable {
-    @FunctionalInterface interface PlatformApi { JsonNode post(String path,Object body,String key) throws Exception; }
     private static final ObjectMapper JSON=new ObjectMapper();
     private final Path directory;
     private final GitProvider provider;
-    private final PlatformApi api;
+    private final WorkerPlatformClient api;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private Job active;
     private volatile boolean halted;
 
-    GitWorker(Path state,GitProvider provider,PlatformApi api) throws IOException {
+    GitWorker(Path state,GitProvider provider,WorkerPlatformClient api) throws IOException {
         directory=state.resolve("git-jobs");this.provider=provider;this.api=api;
         WorkerFiles.directory(directory);
         if(Files.isSymbolicLink(directory))throw new IOException("Invalid journal directory");
@@ -58,14 +56,14 @@ final class GitWorker implements AutoCloseable {
                     journal.flush(job);
                     if(journal.finished())break;
                     execute(job,journal);break;
-                } catch(PlatformRejection rejection) {
+                } catch(PlatformRejectionException rejection) {
                     if(rejection.fenced()){job.fenced=true;break;}
                     if(journal.pending()){halted=true;break;}
                     journal.enqueue(job,"failure",Map.of("reasonCode","GIT_AUTHORIZATION_REJECTED",
                             "message","The current Git operation has been denied by the platform, please check the running permission.","retryable",false));
-                    try {journal.flush(job);}catch(PlatformRejection invalidReport){halted=true;}
+                    try {journal.flush(job);}catch(PlatformRejectionException invalidReport){halted=true;}
                     break;
-                } catch(GitProvider.Failure failure) {
+                } catch(GitProvider.ProviderException failure) {
                     Map<String,Object> result=new LinkedHashMap<>();result.put("reasonCode",failure.code);
                     result.put("message",failure.unknown?"The external operation result has not been confirmed, and the system will check the original operation.":"Git preparation is not complete, please check the repository and access permissions.");
                     result.put("retryable",failure.unknown);
@@ -86,36 +84,36 @@ final class GitWorker implements AutoCloseable {
         boolean create=plan.path("createRepository").asBoolean();
         JsonNode repoOp=create?operation(input,"create_repository"):null;
         JsonNode repoGrant=repoOp==null?null:authorize(job,journal,repoOp);
-        GitProvider.Repository repo=readRepository(name,requirement,create,repoOp!=null&&journal.unresolvedIntent(repoOp));
+        GitRepositoryRecord repo=readRepository(name,requirement,create,repoOp!=null&&journal.unresolvedIntent(repoOp));
         if(create) {
             if(repo==null) {
                 JsonNode grant=repoGrant;
-                if(!canDispatch(grant,journal,repoOp))throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);
+                if(!canDispatch(grant,journal,repoOp))throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);
                 journal.intent(repoOp,null);
-                try {provider.createRepository(name,requirement,()->guard(job,grant));}catch(GitProvider.Failure uncertain) {
+                try {provider.createRepository(name,requirement,()->guard(job,grant));}catch(GitProvider.ProviderException uncertain) {
                     if(!uncertain.unknown || uncertain.code.equals("LEASE_EXPIRED") || uncertain.code.equals("EXTERNAL_AUTHORIZATION_EXPIRED"))throw uncertain;
                     repo=readRepository(name,requirement,true,true);
-                    if(repo==null)throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);
+                    if(repo==null)throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);
                 }
                 repo=readRepository(name,requirement,true,true);
-                if(repo==null)throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);
+                if(repo==null)throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);
             } else if(!journal.attempted(repoOp) && "intended".equals(repoOp.path("state").asText("intended"))) {
                 // A matching marker alone is insufficient to adopt an unrelated pre-existing repository.
-                if("dispatch".equals(repoGrant.path("decision").asText()))throw new GitProvider.Failure("REPOSITORY_CONFLICT",false);
+                if("dispatch".equals(repoGrant.path("decision").asText()))throw new GitProvider.ProviderException("REPOSITORY_CONFLICT",false);
             }
             report(job,journal,repoOp,repo,null,null);
         } else {
-            if(repo==null)throw new GitProvider.Failure("REPOSITORY_UNAVAILABLE",false);
+            if(repo==null)throw new GitProvider.ProviderException("REPOSITORY_UNAVAILABLE",false);
             JsonNode expected=input.path("repository");
             if(!expected.path("repositoryId").asText().equals(repo.repositoryId()) || !expected.path("provider").asText().equals(repo.provider()))
-                throw new GitProvider.Failure("REPOSITORY_CONFLICT",false);
+                throw new GitProvider.ProviderException("REPOSITORY_CONFLICT",false);
         }
         String defaultCommit=provider.reference(repo,repo.defaultBranch());
-        if(defaultCommit==null)throw new GitProvider.Failure("REPOSITORY_EMPTY",false);
+        if(defaultCommit==null)throw new GitProvider.ProviderException("REPOSITORY_EMPTY",false);
         String baseBranch=plan.path("ensureDev").asBoolean()?"dev":repo.defaultBranch();
         if(plan.path("ensureDev").asBoolean())ensureReference(job,journal,operation(input,"create_base_branch"),repo,"dev",defaultCommit,true);
         String baseCommit=provider.reference(repo,baseBranch);
-        if(baseCommit==null)throw new GitProvider.Failure("BASE_BRANCH_UNAVAILABLE",false);
+        if(baseCommit==null)throw new GitProvider.ProviderException("BASE_BRANCH_UNAVAILABLE",false);
         JsonNode workOp=operation(input,"create_work_branch");String workBranch=plan.path("workBranch").asText();
         String pinned=journal.expected(workOp);
         if(pinned!=null)baseCommit=pinned;
@@ -124,47 +122,47 @@ final class GitWorker implements AutoCloseable {
         journal.enqueue(job,"complete",Map.of("artifacts",List.of(),"external",evidence(workOp,"confirmed_success",repo,baseCommit,git)));
         journal.flush(job);
     }
-    private void ensureReference(Job job,Journal journal,JsonNode operation,GitProvider.Repository repo,String branch,String commit,boolean reuseExisting)throws Exception {
+    private void ensureReference(Job job,Journal journal,JsonNode operation,GitRepositoryRecord repo,String branch,String commit,boolean reuseExisting)throws Exception {
         JsonNode grant=authorize(job,journal,operation);
         String observed=readReference(repo,branch,journal.unresolvedIntent(operation));
         String expected=journal.expected(operation);
         if(observed==null) {
-            if(!canDispatch(grant,journal,operation))throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);
+            if(!canDispatch(grant,journal,operation))throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);
             journal.intent(operation,commit);
-            try {provider.createReference(repo,branch,commit,()->guard(job,grant));}catch(GitProvider.Failure uncertain) {
+            try {provider.createReference(repo,branch,commit,()->guard(job,grant));}catch(GitProvider.ProviderException uncertain) {
                 if(!uncertain.unknown || uncertain.code.equals("LEASE_EXPIRED") || uncertain.code.equals("EXTERNAL_AUTHORIZATION_EXPIRED"))throw uncertain;
                 observed=readReference(repo,branch,true);
-                if(observed==null)throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);
+                if(observed==null)throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);
             }
             observed=readReference(repo,branch,true);
-            if(observed==null)throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);
+            if(observed==null)throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);
         }
         if((expected!=null && !expected.equals(observed)) || (!reuseExisting && !commit.equals(observed)))
-            throw new GitProvider.Failure("BRANCH_CONFLICT",false);
+            throw new GitProvider.ProviderException("BRANCH_CONFLICT",false);
         String base=operation.path("effect").asText().equals("create_base_branch")?repo.defaultBranch():
                 (job.input.path("gitPlan").path("ensureDev").asBoolean()?"dev":repo.defaultBranch());
         report(job,journal,operation,repo,observed,Map.of("repository",repo.view(),"baseBranch",base,
                 "workBranch",branch,"baseCommit",observed,"headCommit",observed));
     }
-    private GitProvider.Repository readRepository(String name,String requirement,boolean marker,boolean uncertain)throws Exception {
+    private GitRepositoryRecord readRepository(String name,String requirement,boolean marker,boolean uncertain)throws Exception {
         try {
             for(int attempt=0;;attempt++) {
-                GitProvider.Repository found=provider.findRepository(name,requirement,marker);
+                GitRepositoryRecord found=provider.findRepository(name,requirement,marker);
                 if(found!=null || !uncertain || attempt==2)return found;
                 Thread.sleep(200);
             }
-        }catch(Exception failure){if(uncertain)throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);throw failure;}
+        }catch(Exception failure){if(uncertain)throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);throw failure;}
     }
-    private String readReference(GitProvider.Repository repo,String branch,boolean uncertain)throws Exception {
+    private String readReference(GitRepositoryRecord repo,String branch,boolean uncertain)throws Exception {
         try {
             for(int attempt=0;;attempt++) {
                 String found=provider.reference(repo,branch);
                 if(found!=null || !uncertain || attempt==2)return found;
                 Thread.sleep(200);
             }
-        }catch(Exception failure){if(uncertain)throw new GitProvider.Failure("GIT_RESULT_UNKNOWN",true);throw failure;}
+        }catch(Exception failure){if(uncertain)throw new GitProvider.ProviderException("GIT_RESULT_UNKNOWN",true);throw failure;}
     }
-    private void report(Job job,Journal journal,JsonNode operation,GitProvider.Repository repo,String commit,Map<String,Object> git)throws Exception {
+    private void report(Job job,Journal journal,JsonNode operation,GitRepositoryRecord repo,String commit,Map<String,Object> git)throws Exception {
         journal.enqueue(job,"progress",Map.of("external",evidence(operation,"confirmed_success",repo,commit,git)));
         journal.flush(job);
     }
@@ -182,13 +180,13 @@ final class GitWorker implements AutoCloseable {
     private static void guard(Job job,JsonNode grant)throws Exception {
         job.check();
         if(!"dispatch".equals(grant.path("decision").asText()) || !Instant.parse(grant.path("expiresAt").asText()).isAfter(Instant.now()))
-            throw new GitProvider.Failure("EXTERNAL_AUTHORIZATION_EXPIRED",true);
+            throw new GitProvider.ProviderException("EXTERNAL_AUTHORIZATION_EXPIRED",true);
     }
-    private static JsonNode operation(JsonNode input,String effect)throws GitProvider.Failure {
+    private static JsonNode operation(JsonNode input,String effect)throws GitProvider.ProviderException {
         for(JsonNode operation:input.path("gitOperations"))if(effect.equals(operation.path("effect").asText()))return operation;
-        throw new GitProvider.Failure("INVALID_GIT_PLAN",false);
+        throw new GitProvider.ProviderException("INVALID_GIT_PLAN",false);
     }
-    private static Map<String,Object> evidence(JsonNode operation,String outcome,GitProvider.Repository repo,String commit,Map<String,Object> git) {
+    private static Map<String,Object> evidence(JsonNode operation,String outcome,GitRepositoryRecord repo,String commit,Map<String,Object> git) {
         Map<String,Object> evidence=new LinkedHashMap<>();
         evidence.put("operationKey",operation.path("operationKey").asText());evidence.put("kind",operation.path("effect").asText().equals("create_repository")?"repository":"branch");
         evidence.put("outcome",outcome);evidence.put("observedAt",Instant.now().toString());evidence.put("targetId",operation.path("targetId").asText());
@@ -202,7 +200,7 @@ final class GitWorker implements AutoCloseable {
         final String task,attempt;final long epoch;final JsonNode input;volatile Instant deadline;volatile boolean fenced;
         Job(JsonNode value){task=UUID.fromString(value.path("taskId").asText()).toString();attempt=UUID.fromString(value.path("attemptId").asText()).toString();epoch=value.path("epoch").asLong();input=value.path("input");deadline=Instant.parse(value.path("deadlineAt").asText());if(epoch<1)throw new IllegalArgumentException();}
         Map<String,Object> lease(){return Map.of("taskId",task,"attemptId",attempt,"epoch",epoch);}
-        void check()throws GitProvider.Failure{if(fenced||Thread.currentThread().isInterrupted()||!deadline.isAfter(Instant.now()))throw new GitProvider.Failure("LEASE_EXPIRED",true);}
+        void check()throws GitProvider.ProviderException{if(fenced||Thread.currentThread().isInterrupted()||!deadline.isAfter(Instant.now()))throw new GitProvider.ProviderException("LEASE_EXPIRED",true);}
     }
     private final class Journal {
         final Path path;final ObjectNode data;

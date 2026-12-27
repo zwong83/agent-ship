@@ -1,6 +1,6 @@
 # AgentShip 系统设计索引 v0.5
 
-首期图解设计稿。已确认 React + TypeScript、Java Spring Boot、PostgreSQL 和 Java 本机执行程序。总体状态 Proposed / Pending Approval。
+首期图解设计稿。已确认 React + TypeScript、Java Spring Boot、MyBatis、PostgreSQL 和 Java 本机执行程序。总体状态 Proposed / Pending Approval。
 
 ![AgentShip 目标部署、后端边界与发起电脑](diagrams/sd-be-01.svg)
 
@@ -12,7 +12,7 @@
 | To-Be 主运行 | [SD-SYS02](diagrams/sd-target-runtime.svg) · [图源](diagrams/sd-target-runtime.puml)。表示拟议事务、失败及恢复。 |
 | To-Be 安全与数据 | [SD-SYS03](diagrams/sd-trust-boundaries.svg) · [图源](diagrams/sd-trust-boundaries.puml) · [概念数据](../SA/diagrams/sa-logical-data.svg) · [物理 ERD](SD-AgentShip-data.md)。 |
 | To-Be 部署与中间件 | [部署与组件](diagrams/sd-be-01.svg) · [中间件拓扑](diagrams/sd-be-09.svg)。共享部署目标需环境批准。 |
-| Java 代码架构 | [当前依赖](diagrams/sd-be-10-code-current.svg) · [目标模块](diagrams/sd-be-11-code-modules.svg) · [分层](diagrams/sd-be-12-code-layers.svg) · [运行事务](diagrams/sd-be-13-code-run.svg)。设计及迁移见 [SD-B06](SD-AgentShip-backend.md#sd-b06-代码模块与分层)。 |
+| Java 代码架构 | [重构前依赖](diagrams/sd-be-10-code-current.svg) · [当前模块](diagrams/sd-be-11-code-modules.svg) · [分层](diagrams/sd-be-12-code-layers.svg) · [运行事务](diagrams/sd-be-13-code-run.svg)。包名、类型后缀及验证规则见 [SD-B06](SD-AgentShip-backend.md#sd-b06-代码模块与分层)。 |
 
 ## 基线与权威文档
 

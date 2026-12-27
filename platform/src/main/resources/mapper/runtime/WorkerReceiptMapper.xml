@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.WorkerReceiptMapper">
+
+    <insert id="reserve">
+        INSERT INTO command_receipt(actor_kind,actor_device_id,scope,request_key,request_digest)
+        VALUES('device',#{device},#{scope},#{key},#{digest}) ON CONFLICT(actor_kind,actor_id,scope,request_key) DO NOTHING
+    </insert>
+
+    <select id="receipt" resultType="java.util.LinkedHashMap">
+        SELECT request_digest,result_id FROM command_receipt WHERE actor_kind='device' AND actor_id=#{device} AND scope=#{scope} AND request_key=#{key}
+    </select>
+
+    <update id="finish">
+        UPDATE command_receipt SET result_kind=#{kind},result_id=#{result},accepted_at=statement_timestamp()
+        WHERE actor_kind='device' AND actor_id=#{device} AND scope=#{scope} AND request_key=#{key}
+    </update>
+</mapper>

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.WorkerTaskMapper">
+
+    <sql id="CANDIDATE_SELECT">
+        SELECT t.id,r.requirement_id,r.id AS run_id,t.kind,coalesce(s.ordinal,0) AS stage_order,
+            coalesce(n.ordinal,0) AS node_order,coalesce(w.ordinal,0) AS role_order
+        FROM role_task t JOIN run r ON r.id=t.run_id
+        LEFT JOIN node_execution e ON e.id=t.execution_id
+        LEFT JOIN workflow_node n ON (n.workflow_id,n.workflow_version,n.node_id)=(t.workflow_id,t.workflow_version,t.node_id)
+        LEFT JOIN workflow_stage s ON (s.workflow_id,s.workflow_version,s.stage_id)=(n.workflow_id,n.workflow_version,n.stage_id)
+        LEFT JOIN workflow_role w ON (w.workflow_id,w.workflow_version,w.node_id,w.agent_id)=(t.workflow_id,t.workflow_version,t.node_id,t.agent_id)
+    </sql>
+
+    <select id="taskIds" resultType="java.util.LinkedHashMap">
+        SELECT t.run_id,r.requirement_id FROM role_task t JOIN run r ON r.id=t.run_id WHERE t.id=#{task} AND t.device_id=#{device} AND t.kind IN ('git','agent','coordinator')
+    </select>
+
+    <select id="lockAttempt" resultType="java.util.LinkedHashMap">
+        SELECT a.*,t.current_attempt,t.kind,t.execution_id,t.node_id,t.requirement_revision,t.agent_id,t.agent_version
+        FROM task_attempt a JOIN role_task t ON t.id=a.task_id AND t.current_attempt=a.attempt_number
+        WHERE t.id=#{id} FOR UPDATE OF t,a
+    </select>
+
+    <update id="flagAttempt">
+        UPDATE task_attempt SET state='needs_attention',reason_code=#{code},
+            available_at=statement_timestamp()+interval '30 seconds' WHERE task_id=#{task} AND attempt_number=#{attempt}
+    </update>
+
+    <update id="flagRun">
+        UPDATE run SET state='needs_attention',reason_code=#{code},state_version=state_version+1 WHERE id=#{id}
+    </update>
+
+    <select id="candidates" resultType="agentship.platform.runtime.model.record.WorkerTaskCandidateRecord">
+        <include refid="CANDIDATE_SELECT"/>
+        JOIN task_attempt a ON a.task_id=t.id AND a.attempt_number=t.current_attempt
+        WHERE t.device_id=#{device} AND r.finished_at IS NULL
+          AND (t.kind='git' OR (#{agents} AND t.kind IN ('agent','coordinator')
+            AND (e.state IN ('ready','running') OR
+                 t.kind='agent' AND n.agent_order='parallel' AND e.state IN ('waiting_reply','needs_attention'))
+            AND task_route_is_open(t.run_id,t.node_id)))
+          AND
+          ((a.state='queued' AND a.available_at&lt;=statement_timestamp()) OR
+           (a.state IN ('leased','running') AND a.lease_deadline&lt;=statement_timestamp()) OR
+           (t.kind='git' AND a.state='needs_attention' AND a.reason_code='GIT_OUTCOME_UNKNOWN' AND a.available_at&lt;=statement_timestamp()))
+        ORDER BY r.requirement_id,r.id,stage_order,node_order,role_order,t.id LIMIT 32
+    </select>
+
+    <select id="renewal" resultType="agentship.platform.runtime.model.record.WorkerTaskCandidateRecord">
+        <include refid="CANDIDATE_SELECT"/>
+        WHERE t.id=#{id} AND t.device_id=#{device} AND (t.kind='git' OR (#{agents} AND t.kind IN ('agent','coordinator')))
+    </select>
+
+    <select id="nextEpoch" resultType="Long">
+        SELECT nextval('task_lease_epoch')
+    </select>
+
+    <update id="renew">
+        UPDATE task_attempt SET lease_deadline=#{deadline} WHERE task_id=#{task} AND attempt_number=#{attempt}
+    </update>
+
+    <update id="lease">
+        UPDATE task_attempt SET state='leased',lease_epoch=#{epoch},lease_deadline=#{deadline},last_event_sequence=0
+        WHERE task_id=#{task} AND attempt_number=#{attempt}
+    </update>
+
+    <insert id="recordEvent">
+        INSERT INTO task_event(id,task_id,attempt_number,lease_epoch,event_sequence,event_type,request_key)
+        VALUES(#{id},#{task},#{attempt},#{epoch},#{sequence},#{type},#{key})
+    </insert>
+
+    <update id="saveGitProgress">
+        UPDATE task_attempt SET state='running',checkpoint=CAST(#{checkpoint} AS jsonb) WHERE task_id=#{task} AND attempt_number=#{attempt}
+    </update>
+
+    <update id="succeed">
+        UPDATE task_attempt SET state='succeeded',reason_code=NULL WHERE task_id=#{task} AND attempt_number=#{attempt}
+    </update>
+
+    <update id="eventAccepted">
+        UPDATE task_attempt SET last_event_sequence=#{sequence} WHERE task_id=#{task} AND attempt_number=#{attempt}
+    </update>
+</mapper>

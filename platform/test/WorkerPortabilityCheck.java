@@ -116,7 +116,7 @@ public class WorkerPortabilityCheck {
             try {
                 provider.findRepository(name, requirement, true);
                 throw new AssertionError("Accepted public repository readback");
-            } catch (GitProvider.Failure expected) {
+            } catch (GitProvider.ProviderException expected) {
                 require(expected.code.equals("REPOSITORY_CONFLICT"), "Wrong public repo failure");
             }
             System.out.println("PASS private GitHub creation and visibility verification");

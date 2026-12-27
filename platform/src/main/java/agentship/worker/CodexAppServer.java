@@ -177,7 +177,7 @@ final class CodexAppServer implements AutoCloseable {
     @FunctionalInterface
     interface WhileActive { void handle() throws Exception; }
 
-    Result awaitTurn(String turnId, WhileActive inbox) throws Exception {
+    CodexResultRecord awaitTurn(String turnId, WhileActive inbox) throws Exception {
         long deadline = System.nanoTime() + Duration.ofMinutes(30).toNanos();
         while (completedTurn == null && question == null) {
             guard.check();
@@ -187,7 +187,7 @@ final class CodexAppServer implements AutoCloseable {
             if (message != null) accept(message);
             if (completedTurn == null && question == null) inbox.handle();
         }
-        if (question != null) return new Result("question", "", question, "none");
+        if (question != null) return new CodexResultRecord("question", "", question, "none");
         if (!turnId.equals(id(completedTurn.path("id"))) || !"completed".equals(completedTurn.path("status").asText())) {
             throw new IOException("Codex turn did not complete");
         }
@@ -205,7 +205,7 @@ final class CodexAppServer implements AutoCloseable {
             throw new IOException("Invalid Codex result");
         }
         if (reply.length() > 4_000 || reply.indexOf(0) >= 0) throw new IOException("Invalid Codex reply");
-        return new Result(status, artifact, userQuestion, verdict, reply);
+        return new CodexResultRecord(status, artifact, userQuestion, verdict, reply);
     }
 
     private JsonNode request(String method, Object params) throws Exception {
@@ -328,9 +328,5 @@ final class CodexAppServer implements AutoCloseable {
         process.descendants().forEach(ProcessHandle::destroyForcibly);
         if (process.isAlive()) process.destroyForcibly();
         reader.interrupt();
-    }
-
-    record Result(String status, String artifact, String question, String verdict, String reply) {
-        Result(String status, String artifact, String question, String verdict) { this(status, artifact, question, verdict, ""); }
     }
 }

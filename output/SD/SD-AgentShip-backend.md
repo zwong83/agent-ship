@@ -1,6 +1,6 @@
 # AgentShip 后端系统设计 v0.5
 
-基线为 [BRD v0.54](../BRD/AgentShip/BRD-AgentShip.md)、[PRD v0.5](../PRD/PRD-AgentShip.md) 和 [SA v0.5](../SA/SA-AgentShip.md)。Java Spring Boot、PostgreSQL 和 Java 本机执行程序为已确认选型。专图中的 As-Is 以可核对的 Node.js/SQLite 原型为限，To-Be 为 Proposed。共享环境、接入规则与验收状态见 [设计索引](SD-AgentShip-index.md)。
+基线为 [BRD v0.54](../BRD/AgentShip/BRD-AgentShip.md)、[PRD v0.5](../PRD/PRD-AgentShip.md) 和 [SA v0.5](../SA/SA-AgentShip.md)。Java Spring Boot、MyBatis、PostgreSQL 和 Java 本机执行程序为已确认选型。专图中的 As-Is 以可核对的 Node.js/SQLite 原型为限，To-Be 为 Proposed。共享环境、接入规则与验收状态见 [设计索引](SD-AgentShip-index.md)。
 
 ## SD-B01 组件、边界和生命周期
 
@@ -11,7 +11,7 @@
 | 组件 | 技术职责 |
 |---|---|
 | 平台 HTTP | 同源静态文件与 JSON API，校验身份、来源、字段，统一响应与请求标识。 |
-| 用例层与领域规则 | 用例层组织授权、事务及审计。领域规则计算版本、权限、调度、完成和恢复，与 HTTP、JDBC 及供应商 SDK 解耦。 |
+| 用例层与领域规则 | 用例层组织授权、事务及审计。领域规则计算版本、权限、调度、完成和恢复，与 HTTP、MyBatis、JDBC 及供应商 SDK 解耦。 |
 | PostgreSQL 适配 | 共享业务状态、版本、任务、租约、会话投影和证据的持久化。以 [数据设计、DDL 与 DML](SD-AgentShip-data.md) 为准。 |
 | 本机执行程序 | 在发起电脑隔离工作目录，维护 Codex 会话、检查点及回报暂存，按有效租约和授权执行。 |
 
@@ -97,13 +97,21 @@
 
 ## SD-B06 代码模块与分层
 
-状态为 Proposed。范围为 Java 平台和本机 Worker 的代码组织。业务依据为 [SA v0.5](../SA/SA-AgentShip.md) UC-01～08，接口以 [OpenAPI draft.13](contracts/agentship-v1.json) 为准。现状图以当前 Java 源码为依据，历史 Node.js 原型见 SD-SYS01。新架构决策的责任方为后端维护者，实施及验证由后续 SDD 承接。
+本节记录 Java 平台与本机 Worker 已落地的包结构，设计评审与真实环境验收状态见[设计索引](SD-AgentShip-index.md)。业务依据为 [SA v0.5](../SA/SA-AgentShip.md) UC-01～08，外部接口以 [OpenAPI draft.13](contracts/agentship-v1.json) 为准。SD-BE-10 保留重构前的 Java 基线，SD-BE-11～13 描述当前模块、分层和事务。
 
-首批实施覆盖原 `platform.git`。任务、Git 准备和协作分别归入 `runtime.application` 的子包，调度选路归 `runtime.domain`，相关 SQL 由 JDBC 适配实现。归档独立为 `archive`，看板在 `workbench` 中聚合已授权的运行和归档视图。下方现状图记录迁移前基线。旧启动和运行读模型的 SQL 分层，以及其余身份与配置迁移，留在后续批次。
+平台按业务能力分包，模块内按职责分层。配置与需求统一归入 `catalog`，运行启动、任务、Git 准备和聊天归入 `runtime`。归档由 `archive` 管理，`workbench` 组合已授权的运行与归档视图。平台通过 MyBatis 访问 PostgreSQL，Worker 只通过平台协议获取业务状态。
+
+### 平台持久化决策
+
+采用 MyBatis 保留 PostgreSQL 的显式 SQL、递归查询及锁语义，同时把动态筛选、共享查询片段和结果映射移出 Java 用例。按业务模块组织 Mapper，接口位于 `<模块>.infrastructure.mapper`，XML 位于 `src/main/resources/mapper/<模块>/<接口名>.xml`。通过 `classpath*:mapper/**/*.xml` 加载，namespace 为接口全限定名，语句 ID 对应方法名。运行启动及查询通过应用端口调用基础设施中的 Mapper。固定投影优先映射为 Java record，既有多表视图保留列名及空值，响应字段仍由原用例或适配器筛选。UUID 使用 PostgreSQL 原生类型。
+
+- 普通值通过 `#{...}` 绑定。集合使用 `foreach`，排序、分页、锁选项和可选条件使用固定 SQL 分支。禁止将请求文本直接拼入 SQL。
+- 用例保留 Spring 事务、只读属性和隔离级别。Mapper 共用事务连接，保持配置、运行和任务的加锁次序、`FOR UPDATE SKIP LOCKED`、命令收据和审计的原子性。写入并返回结果的语句使用 `affectData="true"` 并刷新缓存。租约、授权和序列查询必须逐条执行。
+- 本次调整包、类型和资源路径。表所有权、约束、索引、Flyway 版本及 HTTP 和 Worker 协议不变。用临时 PostgreSQL 验证从空库启动、重启、并发领取、重复命令和撤权。回退时使用迁移前的平台包，无需撤销 DDL。
 
 ### 迁移前现状与拆分点
 
-![SD-BE-10 当前 Java 模块与耦合](diagrams/sd-be-10-code-current.svg)
+![SD-BE-10 重构前的 Java 模块与耦合](diagrams/sd-be-10-code-current.svg)
 
 [PlantUML 源文件](diagrams/sd-be-10-code-current.puml)
 
@@ -114,9 +122,9 @@
 | A03 查询与写入耦合 | `RunReadModel` 直接引用 `ArtifactArchiveService.view` 和 Git 状态辅助类。将归档单列为模块时，需要先移开这条反向依赖。 |
 | A04 跨模块用例由单个业务服务直接写表 | `RunService` 发起运行时直接读取配置并消费设备证明，`IdentityService.logout` 直接清理 `chat_lease`。拆分时需要把跨模块动作显式交给原事务的用例。 |
 
-### 目标模块与依赖
+### 平台模块与依赖
 
-![SD-BE-11 目标代码模块和依赖](diagrams/sd-be-11-code-modules.svg)
+![SD-BE-11 平台代码模块和依赖](diagrams/sd-be-11-code-modules.svg)
 
 [PlantUML 源文件](diagrams/sd-be-11-code-modules.puml)
 
@@ -124,15 +132,14 @@
 
 | 平台模块 | 归属与主要状态 | 对其他模块开放的操作 | 可依赖的业务模块 |
 |---|---|---|---|
-| `identity` | 注册激活、登录、会话、本人资料。维护账号和会话。 | 认证会话、查找可授权账号、撤销会话。 | 无 |
-| `catalog` | 项目、需求、流程、Agent 配置、主副负责人、版本和需求仓库关联。 | 校验并锁定启动版本与权限、确认需求修订、关联已核实的仓库。 | `identity` |
-| `device` | 配对、一次性证明、设备身份与心跳。 | 验证设备凭据、在调用方事务消费证明、查询设备状态。 | `identity` |
-| `runtime` | 运行及快照、节点、任务、尝试、检查和修复、聊天与收件箱、仓库准备证据、运行产物。 | 发起运行、领取与回报、人工操作、授权查询、读取并锁定可归档候选。 | `identity`、`catalog`、`device` |
-| `archive` | 可公开交付物的审批、归档任务、写入意图与核对结果。拥有 `artifact_archive` 的写入。 | 审批、领取、签发许可、确认结果、读取授权归档投影。 | `identity`、`device`、`runtime` |
+| `identity` | 注册激活、登录、会话、本人资料与个人项目初始化。 | 浏览器会话校验与令牌工具。 | 无 |
+| `catalog` | 项目、需求、流程、Agent 配置、主副负责人、版本、仓库关联和本机技能目录。 | 维护需求修订和已核实的仓库关联。 | 当前无跨模块 Java 调用，允许引用 `identity.api` |
+| `device` | 配对、一次性证明、设备身份与心跳。 | 验证设备凭据、消费证明、查询设备状态。 | `identity` |
+| `runtime` | 运行及快照、节点、任务、尝试、检查和修复、聊天与收件箱、仓库准备证据、运行产物。 | 授权读取运行详情、锁定归档候选、更新运行投影版本。 | `identity`、`catalog`、`device` |
+| `archive` | 审批、归档任务、写入意图与核对结果。 | 查询已授权产物的归档视图。 | `identity`、`device`、`runtime` |
+| `workbench` | 运行看板聚合，无独立业务表。 | 在同一个只读、可重复读事务中调用 `RunDetailsQuery` 和 `ArchiveQueryService`。 | `runtime`、`archive` |
 
-`runtime` 内的子包按用例分为 `launch`、`execution`、`collaboration`、`gitprep`、`query`。运行用例通过窄接口复用内部规则。设备轮询和事件回报由 `execution` 统一接收，按任务类型调用 `gitprep` 或角色执行。跨模块的浏览器用例置于 `workbench`。账户激活与个人项目初始化在同一事务内调用 `identity` 与 `catalog`。注销在同一事务先撤销会话，再释放该会话持有的聊天占用。运行看板在同一个只读快照内组合 `runtime` 与 `archive` 的授权投影，归档查询只接收已通过访问校验的运行范围。
-
-**SD-A02** 跨模块依赖只进入被依赖模块的 `api`，使用有类型的命令、查询和结果。禁止导入其他模块的 Controller、内部用例实现、JDBC 适配、数据库行类型或异常处理器。写入由表的所属模块执行，跨表只读投影需要明确归属和访问范围。编译依赖保持无环，特别是 `runtime` 禁止依赖 `archive`。依赖图的箭头是允许的直接调用。
+**SD-A02** 业务模块间的 Java 依赖只进入对方的 `api`。禁止导入其他业务模块的 Controller、内部用例实现、MyBatis Mapper 或数据库行类型。`runtime` 不依赖 `archive`。共享 Web 安全装配通过 `IdentityService` 校验会话。包边界与事务触及的表分别核对。现有 `IdentityServiceImpl` 在账号激活事务中创建个人项目并授权，在注销事务中撤销会话并释放聊天占用。启动校验仍由 `RunLaunchMapper` 在原事务读取和锁定配置。
 
 ### 模块内分层
 
@@ -140,32 +147,41 @@
 
 [PlantUML 源文件](diagrams/sd-be-12-code-layers.puml)
 
-| 代码位置 | 职责与边界 |
+| 代码位置 | 命名与职责 |
 |---|---|
-| `transport` | 接收 HTTP 或 Worker 请求，读取已认证的身份，校验字段形状，将请求 DTO 转为命令，统一映射响应和错误码。 |
-| `api` / `application` | `api` 暴露受控调用面。`application` 复核对象授权，处理幂等、事务及审计，调用领域规则和持久化端口。当前能力的读取和写入分别组织用例。 |
-| `domain` | 持有流程合法性、阶段依赖、检查波次、节点完成及版本规则。输入为业务值和状态快照，输出为决策或状态变化。只使用纯 Java 类型。 |
-| `application.port` / `infrastructure` | 按用例定义必要的读写和锁定操作。JDBC 适配封装参数化 SQL、行映射和受影响行检查，返回有类型的快照或结果。 |
-| `bootstrap` | 装配 Spring Bean、事务和安全中间件，分派平台与 Worker 的启动模式。 |
+| `api` | 供其他模块调用的窄接口及返回类型，如 `RunDetailsQuery` 和 `RunDetailsRecord`。 |
+| `controller` | `*Controller` 接收浏览器或 Worker 请求，读取身份并调用服务接口。 |
+| `application.service` / `application.service.impl` | `*Service` 定义用例，`*ServiceImpl` 处理授权、事务、幂等、审计及协作。实现可注明具体方式，如 `LocalVerificationServiceImpl`。 |
+| `application.command` / `application.query` / `application.converter` | 写入意图为 `*Command`。查询侧组织游标和状态投影。`*Converter` 负责输入格式和业务值的转换。 |
+| `domain.model` / `domain.policy` / `domain.exception` | 业务值、枚举、纯规则和业务异常使用 `*Record`、`*Enum`、`*Policy`、`*Exception`。 |
+| `domain.repository` / `application.port` | 领域存取契约和用例专用端口，以 `*Repository` 或只读的 `*Query` 命名。跨模块公开的契约放在 `api`。 |
+| `infrastructure.repository.impl` | `*RepositoryImpl` 或 `*QueryImpl` 组合 Mapper、组装结果并处理更新行数。 |
+| `infrastructure.mapper` / `infrastructure.entity` | MyBatis `*Mapper` 承担 DAO 职责。数据库专用行类型使用 `*DO`。简单映射可由 Mapper 直接继承端口，如 `RunLaunchMapper extends RunLaunchRepository`。 |
+| `model.request` / `model.response` / `model.dto` / `model.record` | 请求、响应、传输对象分别用 `*Request`、`*Response`、`*DTO`。内部值和快照用 `*Record`。每个 Java record 独立成同名文件，已有语义后缀的类型保留单一后缀。 |
+| 平台公共包 | `web` 管理安全装配、Cookie、请求与异常处理，`shared` 提供共享身份值，`persistence` 提供参数容器和类型处理器。`PlatformApplication` 分派平台与 Worker 启动模式。 |
 
-**SD-A03** 领域规则与 Spring MVC、JDBC、JSON 和外部 SDK 解耦。拆分现有 `WorkflowGraph` 时，DTO 解析留在入口，图规则接收有类型的流程定义。`NodeScheduler` 和 `RepairCycle` 的决策基于快照，写入交给用例。只在存在真实边界时定义端口。简单模块可以省去独立领域包，用例仍负责业务决策。Worker 保留 `WorkerMain` 装配入口，任务执行和恢复归 Worker 用例，Codex stdio、Git、工作目录及平台 HTTP 各自为适配。把 `GitWorker.PlatformApi` 移到 Worker 自己的 HTTP 边界，供 Git、Agent 和归档用例共同使用。共享的设备证明编解码归 `agentship.protocol.device`，Worker 通过 HTTP 获取平台业务状态。
-
-以复杂的运行模块为例，拟议 Java 包将公开契约与内部用例分开。
+**SD-A03** 领域规则只依赖 Java 与业务值。例如 `WorkflowGraphConverter` 解析 JSON，`WorkflowGraphRecord` 校验图结构，`SchedulingPolicy` 根据快照决定调度。各模块按需建立子包。归档审批的调用链为 `ArtifactArchiveController → ArtifactArchiveService → ArtifactArchiveServiceImpl → ArchiveRepository → ArchiveRepositoryImpl → ArchiveMapper`。事务在服务实现中开启。
 
 ```text
 agentship.platform.runtime
-├── api
-├── transport
+├── api                                  RunDetailsQuery, ArchiveRunRepository
+├── controller                           RunController, WorkerJobController
 ├── application
-│   ├── launch
-│   ├── execution
-│   ├── collaboration
-│   ├── gitprep
-│   ├── query
-│   └── port
+│   ├── service / service.impl           RunService, RunServiceImpl
+│   ├── command / converter              RunStartCommand, RunStartConverter
+│   ├── query                            RunCursor
+│   └── port                             RunLaunchRepository
 ├── domain
-└── infrastructure
+│   ├── model / policy                   SchedulingNodeRecord, SchedulingPolicy
+│   └── repository                       WorkerTaskRepository
+├── infrastructure
+│   ├── repository.impl                  WorkerTaskRepositoryImpl
+│   ├── mapper                           WorkerTaskMapper, RunLaunchMapper
+│   └── entity                           AgentQuestionDO
+└── model.record                         TaskContextRecord
 ```
+
+本机执行程序保留 `agentship.worker` 的包内可见性，`WorkerMain` 负责装配，`WorkerPlatformClient` 封装平台 HTTP 调用。任务、状态和执行结果分别使用独立文件，如 `ArchiveJobRecord`、`WorkerStateRecord` 和 `CodexResultRecord`。共享设备证明编解码位于 `agentship.protocol.device`。Worker 不导入平台业务类。
 
 ### 运行主路径与事务
 
@@ -177,25 +193,25 @@ agentship.platform.runtime
 
 | 用例归属 | 原子范围、失败或重复处理 |
 |---|---|
-| `runtime.launch` | 启动权限与版本校验、消费同机证明、冻结运行和需求版本、创建 Git 尝试、授权和回执同事务。失败一起回滚，重复键核验原输入与当前权限后返回原回执。 |
-| `runtime.execution` 与 `gitprep` | 领取、续租、回报和外部授权各由对应入口开启事务。延续配置、运行、任务的锁顺序与设备世代检查。Git 完成回报持久化仓库、分支和基线，首次 Agent 调度发生在随后可执行的轮询。Agent 结果、产物和对应的调度推进同事务。陈旧世代、重复或未知回报按既有协议裁决。 |
-| `runtime.collaboration` | 聊天权限、单页租约与问题状态校验后，问题终结和定向入队原子提交。在线与离线沿用同一持久消息路径。活动 BRD 修订同时提交目录侧原需求和运行侧修订，保留在途任务的输入版本。 |
-| `archive` | 审批、领取、写入许可和结果分别事务化。锁定运行后核对完成快照，写入许可提交后原机才可创建标签。未知结果只读核对原引用。审批或结果改变时通过 `runtime.api` 更新运行投影版本，和归档写入一并提交。 |
+| `RunServiceImpl` | 启动权限与版本校验、消费同机证明、冻结运行和需求版本、创建 Git 尝试、授权和回执同事务。失败一起回滚，重复键核验原输入与当前权限后返回原回执。 |
+| `WorkerJobServiceImpl` 与 `GitOperationServiceImpl` | 领取、续租、回报和外部授权各由对应入口开启事务。延续配置、运行、任务的锁顺序与设备世代检查。Git 完成回报持久化仓库、分支和基线，首次 Agent 调度发生在随后可执行的轮询。Agent 结果、产物和对应的调度推进同事务。陈旧世代、重复或未知回报按既有协议裁决。 |
+| `RunOperatorServiceImpl` 与 `RunChatActionServiceImpl` | 聊天权限、单页租约与问题状态校验后，问题终结和定向入队原子提交。在线与离线沿用同一持久消息路径。活动 BRD 修订同时提交目录侧原需求和运行侧修订，保留在途任务的输入版本。 |
+| `ArtifactArchiveServiceImpl` | 审批、领取、写入许可和结果分别事务化。锁定运行后核对完成快照，写入许可提交后原机才可创建标签。未知结果只读核对原引用。审批或结果改变时通过 `runtime.api` 更新运行投影版本，和归档写入一并提交。 |
 
 ### 类迁移与回归约束
 
-| 顺序 | 当前类 → 目标责任 | 迁移时须证明的行为 |
+| 范围 | 主要实现 | 需保持的行为 |
 |---|---|---|
-| 1 | `ConfigController / ConfigService / ConfigStore / WorkflowStore` → `catalog`。收敛 `IdentityService` 与 `DeviceService` 的公开入口，注销联动移到 `workbench`。 | 重名、权限、版本、登出释放、绑定设备及启动失败回滚。 |
-| 2 | `RunService` 启动部分 → `runtime.launch`。`GitPlan / GitOperations / GitPreparationView` → `runtime.gitprep`。按锁、任务、回执、设备及证据拆分 `GitStore`，由各所属模块提供窄操作。 | 启动、Git 证据和 Worker 轮询保持原锁顺序、回报重放及历史记录。 |
-| 3 | `GitJobService / AgentJobTasks / NodeScheduler / RepairCycle` → `runtime.execution`。`RunOperatorService / RunChatActions / RunChatView / AgentInbox` → `runtime.collaboration`。 | 核对并行依赖、修复局部暂停、失败角色重试或跳过、离线原会话问答和需求版本竞争。 |
-| 4 | `RunReadModel / RunAttemptHistory` → `runtime.query`。先通过查询接口解除看板到归档写服务的依赖，再将 `ArtifactArchiveController / ArtifactArchiveService` 迁入 `archive`。 | 核对看板授权与历史分页、快照一致性、归档审批重放、旧租约、冲突与核对。 |
+| 账号、设备与目录 | `IdentityServiceImpl`、`DeviceServiceImpl`、`ConfigServiceImpl`、`WorkflowRepositoryImpl` | 重名、权限、版本、登出释放、绑定设备及启动失败回滚。 |
+| 启动与 Git | `RunServiceImpl`、`GitPlanPolicy`、`GitOperationServiceImpl` | 锁顺序、Git 证据、回报重放及历史记录。 |
+| 执行与协作 | `WorkerJobServiceImpl`、`NodeSchedulingServiceImpl`、`RepairCycleServiceImpl`、`RunChatActionServiceImpl` | 并行依赖、修复暂停、重试或跳过、离线问答和需求版本竞争。 |
+| 查询与归档 | `RunReadServiceImpl`、`RunDashboardServiceImpl`、`ArtifactArchiveServiceImpl` | 看板授权与历史分页、快照一致性、审批重放、旧租约、冲突与核对。 |
 
-迁移前固化构建与回归基线，先提取边界类型、纯规则和只读投影，再迁移带锁的写路径。每批保留 Spring 事务代理、隔离级别、SQL 条件、受影响行判定及重放行为，通过既有 HTTP、隔离 PostgreSQL 与 Worker 回归后再推进。首批包边界检查覆盖原 Git 包的职责、运行与归档的依赖方向及领域层导入。SD-B05 以数据库时间判定租约，代码的部分领取、围栏和归档仍使用应用时钟。时钟行为单独验证和修订。 [包边界检查](../../platform/test/verify_runtime_boundaries.py) · [任务围栏](../../platform/src/main/java/agentship/platform/runtime/application/execution/WorkerJobService.java) · [归档校验](../../platform/src/main/java/agentship/platform/archive/application/ArtifactArchiveService.java)
+[包边界检查](../../platform/test/verify_runtime_boundaries.py) 核对业务依赖、文件命名、独立 record 和 JAR 内的 Mapper 资源。[映射契约测试](../../platform/src/test/java/agentship/platform/persistence/MapperContractTest.java) 解析 XML 并核对动态 SQL 参数。SD-B05 以数据库时间判定租约，[任务围栏](../../platform/src/main/java/agentship/platform/runtime/application/service/impl/WorkerJobServiceImpl.java)与[归档校验](../../platform/src/main/java/agentship/platform/archive/application/service/impl/ArtifactArchiveServiceImpl.java)的部分逻辑仍使用应用时钟，时钟差异单独跟踪。
 
 启动与配置迁移复用 `verify_first_batch.py`、`verify_flow_config.py`、`verify_device.py`、`verify_run_start.py` 和 `verify_git_jobs.py`。运行和协作迁移复用 `verify_node_jobs.py`、`verify_repair_jobs.py`、`verify_repair_operator.py`、`verify_chat_jobs.py` 与 `verify_chat_pipeline.py`。归档和 Worker 迁移复用 `verify_archive_jobs.py`、`verify_agent_pipeline.py --archive --browser` 与 `verify_codex_worker.py`。 [迁移回归与历史基线](../../openspec/changes/deliver-agentship-mvp/evidence.md)
 
-本节设计基于当前源码和既有本地验证。外部契约仍以 draft.13 为验收基线，表所有权与迁移验证按 Flyway V1～V5 和 [数据设计](SD-AgentShip-data.md) 核对。逐项技术流程继续以 [FR 专属图](AgentShip-Function-Diagrams.md) 为依据，代码模块归属见索引。真实双设备、Codex 与 GitHub 的验收仍归 OpenSpec 4.2。
+本节设计基于当前源码和既有本地验证。外部契约仍以 draft.13 为验收基线，表所有权与迁移验证按 Flyway V1～V9 和 [数据设计](SD-AgentShip-data.md) 核对。逐项技术流程继续以 [FR 专属图](AgentShip-Function-Diagrams.md) 为依据，代码模块归属见索引。真实双设备、Codex 与 GitHub 的验收仍归 OpenSpec 4.2。
 
 ## 后端功能技术图
 

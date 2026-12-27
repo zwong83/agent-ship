@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.GitPreparationMapper">
+
+    <insert id="createOperation">
+        INSERT INTO external_operation(id,operation_key,requirement_id,run_id,provider,mode,effect,target_key,state)
+        VALUES(#{id},#{key},#{requirement},#{run},#{provider},#{mode},#{effect},#{target},'intended') ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="lockOperation" resultType="agentship.platform.runtime.model.record.GitOperationRecord">
+        SELECT id,operation_key,effect,target_key,state,provider_result_id FROM external_operation WHERE operation_key=#{key} FOR UPDATE
+    </select>
+
+    <select id="operationId" resultType="java.util.UUID">
+        SELECT id FROM external_operation WHERE operation_key=#{key}
+    </select>
+
+    <select id="grantDeadline" resultType="java.time.Instant">
+        SELECT expires_at FROM run_external_grant WHERE run_id=#{run} AND effect=#{effect} AND target_key=#{target}
+        AND revoked_at IS NULL AND expires_at&gt;statement_timestamp() AND approved_by=#{owner}
+    </select>
+
+    <insert id="associateTask">
+        INSERT INTO external_operation_task(operation_id,task_id) VALUES(#{operation},#{task}) ON CONFLICT DO NOTHING
+    </insert>
+
+    <update id="dispatch">
+        UPDATE external_operation SET state='dispatching',last_authorized_task_id=#{task},last_authorized_epoch=#{epoch},
+            authorization_deadline=#{deadline} WHERE id=#{id}
+    </update>
+
+    <select id="scopedToTask" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM external_operation_task WHERE operation_id=#{id} AND task_id=#{task})
+    </select>
+
+    <select id="successfulRepositories" resultType="java.util.UUID">
+        SELECT repository_id FROM operation_evidence WHERE operation_id=#{id} AND outcome='confirmed_success'
+    </select>
+
+    <select id="confirmedObservation" resultType="agentship.platform.runtime.model.record.GitObservationRecord">
+        SELECT outcome,repository_id,observed_branch,observed_commit FROM operation_evidence WHERE operation_id=#{id} AND outcome='confirmed_success'
+        ORDER BY recorded_at DESC,id LIMIT 1
+    </select>
+
+    <insert id="insertEvidence">
+        INSERT INTO operation_evidence(id,operation_id,source_task_id,outcome,provider_result_id,repository_id,
+            observed_branch,observed_commit,observed_target,observed_at)
+        VALUES(#{id},#{operation},#{task},#{outcome},#{result},#{repository},#{branch},#{commit},#{target},#{observed})
+    </insert>
+
+    <update id="observe">
+        UPDATE external_operation SET state=#{state},provider_result_id=coalesce(#{result},provider_result_id) WHERE id=#{operation}
+    </update>
+
+    <update id="markUnknown">
+        UPDATE external_operation SET state='unknown' WHERE id=#{id}
+    </update>
+
+    <insert id="insertRepository">
+        INSERT INTO repository(id,provider,provider_repository_id,display_name,default_branch) VALUES(#{id},#{provider},#{remote},#{name},#{branch})
+        ON CONFLICT(provider,provider_repository_id) DO NOTHING
+    </insert>
+
+    <select id="findRepository" resultType="agentship.platform.runtime.model.record.GitRepositoryRecord">
+        SELECT id,display_name,provider,provider_repository_id FROM repository WHERE provider=#{provider} AND provider_repository_id=#{remote}
+    </select>
+
+    <select id="repository" resultType="agentship.platform.runtime.model.record.GitRepositoryRecord">
+        SELECT id,display_name,provider,provider_repository_id FROM repository WHERE id=#{id}
+    </select>
+
+    <update id="defaultBranch">
+        UPDATE repository SET default_branch=#{branch} WHERE id=#{id}
+    </update>
+
+    <update id="completeRun">
+        UPDATE run SET repository_id=#{repository},base_branch=#{base},work_branch=#{work},base_commit=#{commit},
+            git_default_branch=#{defaultBranch},state='waiting',reason_code='AGENT_EXECUTION_PENDING',state_version=state_version+1 WHERE id=#{run}
+    </update>
+
+    <update id="markPreparing">
+        UPDATE run SET state='preparing',reason_code='GIT_PREPARATION_PENDING',state_version=state_version+1 WHERE id=#{run}
+    </update>
+
+    <select id="revision" resultType="java.util.LinkedHashMap">
+        SELECT * FROM run_requirement_revision WHERE run_id=#{run} AND revision=#{revision}
+    </select>
+</mapper>

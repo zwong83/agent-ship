@@ -9,7 +9,7 @@
 | 当前系统和运行逻辑 | [SA-00 现有系统](../SA/diagrams/sa-00-current.svg) · [SA-00A 现有运行](../SA/diagrams/sa-00a-current-run.svg) |
 | 问题、方案和交付主流程 | [SA-01 问题与方案](../SA/diagrams/sa-01-gaps.svg) · [SA-02 目标系统](../SA/diagrams/sa-02-target.svg) · [SA-02A 目标运行](../SA/diagrams/sa-02a-target-run.svg) · [SA-03 主流程](../SA/diagrams/sa-03-main.svg) |
 | 服务与部署边界、中间件拓扑 | [SD-BE-01](diagrams/sd-be-01.svg) · [SD-BE-09](diagrams/sd-be-09.svg) |
-| Java 代码模块与分层 | [当前模块](diagrams/sd-be-10-code-current.svg) · [目标模块](diagrams/sd-be-11-code-modules.svg) · [分层](diagrams/sd-be-12-code-layers.svg) · [事务归属](diagrams/sd-be-13-code-run.svg) |
+| Java 代码模块与分层 | [重构前模块](diagrams/sd-be-10-code-current.svg) · [当前模块](diagrams/sd-be-11-code-modules.svg) · [分层](diagrams/sd-be-12-code-layers.svg) · [事务归属](diagrams/sd-be-13-code-run.svg) |
 | 数据库关系和数据所有权 | [SD-D-01](diagrams/sd-data-01.svg) · [SD-D-02](diagrams/sd-data-02.svg) · [SD-D-03](diagrams/sd-data-03.svg) |
 
 ## 逐功能定位
@@ -58,20 +58,20 @@
 
 ## 代码模块归属
 
-下表将既有专属图映射到 [SD-B06](SD-AgentShip-backend.md#sd-b06-代码模块与分层) 的目标代码模块。编号对应上表的技术流程、数据、中间件和验证记录。归属为 Proposed。
+下表将既有专属图映射到 [SD-B06](SD-AgentShip-backend.md#sd-b06-代码模块与分层) 的代码模块与用例。编号对应上表的技术流程、数据、中间件和验证记录。运行用例以服务接口标识，均位于 `runtime.application.service`。
 
 | 功能 | 主责 | 协作 |
 |---|---|---|
-| FR-ACC-01～02 | `identity` | `workbench` 组合账号激活、个人项目初始化及注销释放。 |
-| FR-OWN-01～03、FR-REQ-01～02、FR-FLOW-01～02、FR-FLOW-05 | `catalog` | `runtime.launch` 按已保存版本冻结运行输入。 |
-| FR-REQ-03～04、FR-RUN-01 | `runtime.launch` | `catalog` 校验需求、权限及版本，`device` 消费同机证明。`runtime.collaboration` 承接活动 BRD 节点补录。 |
-| FR-FLOW-03～04、FR-FLOW-06～09、FR-AG-01～02、FR-AG-04～06、FR-DEL-01、FR-DEL-03 | `runtime.execution` | `catalog` 保存静态路线及角色配置。Worker 执行已派发任务，平台判定结果与推进。 |
-| FR-AG-03、FR-CHAT-01～06 | `runtime.collaboration` | `runtime.execution` 接收角色回报并推进，`catalog` 更新原需求，Worker 恢复原线程。 |
-| FR-RUN-02 | `runtime.gitprep` | `catalog` 写需求仓库关联，Worker 执行 Git 并回报。 |
-| FR-RUN-03 | `runtime.query` | `workbench` 组合已授权的运行和归档投影。 |
-| FR-RUN-04、FR-RUN-05 | `runtime.execution` | `device` 校验原设备，`runtime.gitprep` 与 `archive` 核对各自的外部结果，Worker 恢复本机执行。 |
-| FR-DEL-02 | `runtime.execution` | `runtime.gitprep` 持有工作分支证据，`archive` 负责公开产物审批和标签核对。 |
-| FR-DEL-04 | `runtime.execution` 持有复查证据 | 正式发布属后续范围，届时明确发布责任。 |
+| FR-ACC-01～02 | `identity` | `IdentityService` 在激活事务内初始化个人项目，在注销事务内释放会话占用。 |
+| FR-OWN-01～03、FR-REQ-01～02、FR-FLOW-01～02、FR-FLOW-05 | `catalog` | `RunService` 按已保存版本冻结运行输入。 |
+| FR-REQ-03～04、FR-RUN-01 | `RunService` | 启动事务校验需求、权限及版本，`device` 消费同机证明。`RunOperatorService` 和 `RunChatActionService` 承接活动 BRD 节点补录。 |
+| FR-FLOW-03～04、FR-FLOW-06～09、FR-AG-01～02、FR-AG-04～06、FR-DEL-01、FR-DEL-03 | `WorkerJobService` | `catalog` 保存静态路线及角色配置。Worker 执行已派发任务，平台判定结果与推进。 |
+| FR-AG-03、FR-CHAT-01～06 | `RunOperatorService` 和 `RunChatActionService` | `WorkerJobService` 接收角色回报并推进，`catalog` 更新原需求，Worker 恢复原线程。 |
+| FR-RUN-02 | `GitOperationService` | `catalog` 写需求仓库关联，Worker 执行 Git 并回报。 |
+| FR-RUN-03 | `RunReadService` | `workbench` 组合已授权的运行和归档投影。 |
+| FR-RUN-04、FR-RUN-05 | `WorkerJobService` | `device` 校验原设备，`GitOperationService` 与 `archive` 核对各自的外部结果，Worker 恢复本机执行。 |
+| FR-DEL-02 | `WorkerJobService` | `GitOperationService` 持有工作分支证据，`archive` 负责公开产物审批和标签核对。 |
+| FR-DEL-04 | `WorkerJobService` 持有复查证据 | 正式发布属后续范围，届时明确发布责任。 |
 
 ## 权威和就绪
 
