@@ -6,28 +6,24 @@ import agentship.platform.identity.application.port.IdentityRepository;
 import agentship.platform.identity.application.service.IdentityService;
 import agentship.platform.identity.application.service.VerificationService;
 import agentship.platform.identity.model.dto.UserDTO;
-import agentship.platform.identity.model.dto.VerificationMessageDTO;
 import agentship.platform.identity.model.record.AuthenticatedUserRecord;
-import agentship.platform.identity.model.record.CredentialsRecord;
+import agentship.platform.identity.model.record.LoginCredentialRecord;
 import agentship.platform.identity.model.record.LoginResultRecord;
-import agentship.platform.identity.model.record.RegistrationStateRecord;
+import agentship.platform.identity.model.request.DeactivateRequest;
 import agentship.platform.identity.model.request.LoginRequest;
 import agentship.platform.identity.model.request.RegistrationRequest;
-import agentship.platform.identity.model.request.VerificationRequest;
+import agentship.platform.identity.model.request.ResetRequest;
+import agentship.platform.identity.model.request.RestoreRequest;
 import agentship.platform.identity.model.response.ContactResponse;
-import agentship.platform.identity.model.response.RegistrationResponse;
 import agentship.platform.identity.model.response.SessionResponse;
-import agentship.platform.identity.model.response.VerificationResponse;
 import agentship.platform.shared.model.record.ActorRecord;
 import agentship.platform.web.exception.ApiException;
 import java.text.Normalizer;
-import java.util.ArrayList;
-import java.util.List;
+import java.time.OffsetDateTime;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -35,158 +31,168 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class IdentityServiceImpl implements IdentityService {
-    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_-]{1,100}");
-    private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
-    private static final List<String> CHANNELS = List.of("email", "phone");
-
+    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_.]{3,30}");
+    private static final Pattern GRAPHEME = Pattern.compile("\\X");
     private final IdentityRepository repository;
     private final PasswordEncoder passwords;
+    private final PasswordPolicy policy;
     private final VerificationService verification;
     private final String missingAccountHash;
-    private final boolean requireContactVerification;
 
     public IdentityServiceImpl(IdentityRepository repository, PasswordEncoder passwords, VerificationService verification,
-                           @Value("${agentship.require-contact-verification:false}") boolean requireContactVerification) {
+                               PasswordPolicy policy) {
         this.repository = repository;
         this.passwords = passwords;
         this.verification = verification;
-        this.requireContactVerification = requireContactVerification;
+        this.policy = policy;
         this.missingAccountHash = passwords.encode(Tokens.random());
     }
 
     @Override
     @Transactional
-    public RegistrationResponse register(RegistrationRequest input, String requestId) {
-        if (requireContactVerification) verification.requireAvailable();
-        String name = requiredTrimmed(input.name(), 100);
-        String username = requiredTrimmed(input.username(), 100);
-        if (!USERNAME.matcher(username).matches() || !username.equals(input.username())) throw ApiException.invalid();
-        String email = input.email() == null || input.email().isBlank() ? null : requiredTrimmed(input.email(), 254);
-        if (email != null && !EMAIL.matcher(email).matches()) throw ApiException.invalid();
-        String phone = input.phone() == null || input.phone().isBlank() ? null : normalizePhone(input.phone());
-        List<String> requiredChannels = new ArrayList<>(2);
-        if (email != null) requiredChannels.add("email");
-        if (phone != null) requiredChannels.add("phone");
-        boolean needsVerification = requireContactVerification && !requiredChannels.isEmpty();
-        String password = input.password();
-        if (!validPassword(password) || !password.equals(input.confirmPassword())) throw ApiException.invalid();
-        String usernameKey = key(username);
-        String emailKey = email == null ? null : key(email);
-        String passwordHash = passwords.encode(password);
-
-        repository.deleteExpiredIdentifiers(usernameKey, emailKey, phone);
-
+    public void register(RegistrationRequest input, String requestId) {
+        String email = verification.address(input.email());
+        String name = requiredTrimmed(input.name(), 100_000);
+        if (GRAPHEME.matcher(name).results().limit(51).count() > 50) throw ApiException.invalid();
+        if (input.username() == null || !USERNAME.matcher(input.username()).matches()) {
+            throw new ApiException(400, "INVALID_USERNAME", "Use 3–30 letters, digits, underscores or periods.");
+        }
+        if (!"yes".equals(input.adult())) {
+            throw new ApiException(400, "AGE_REQUIRED", "Confirm that you are at least 18 years old.");
+        }
+        policy.validate(input.password(), input.confirmPassword());
+        verification.confirm(email, "Register", input.code());
         UUID accountId = UUID.randomUUID();
-        var account = new CreateAccountCommand(accountId, name, username, usernameKey, email, emailKey,
-                phone, passwordHash, needsVerification ? "pending" : "active", requireContactVerification);
-        var expiry = repository.register(account)
-                .orElseThrow(() -> new ApiException(409, "IDENTIFIER_UNAVAILABLE", "The registration ID filled in is not available."));
-
-        if (!needsVerification) {
-            provisionPersonalProject(accountId);
-            audit(accountId, "register", requestId);
-            audit(accountId, "activate_account", requestId);
-            return new RegistrationResponse("active", List.of(), null, null);
+        var account = new CreateAccountCommand(accountId, name, key(input.username()), email,
+                passwords.encode(input.password()));
+        if (repository.register(account) != 1) {
+            throw new ApiException(409, "IDENTIFIER_UNAVAILABLE", "Username or email unavailable.");
         }
-        String reference = Tokens.random();
-        repository.createRegistrationScope(accountId, Tokens.digest(reference));
+        provisionPersonalProject(accountId);
         audit(accountId, "register", requestId);
-        return new RegistrationResponse("verification_required", requiredChannels, reference, expiry);
+        audit(accountId, "verify_contact", requestId);
+        audit(accountId, "activate_account", requestId);
     }
 
     @Override
     @Transactional
-    public VerificationResponse verify(VerificationRequest proof, String requestId) {
-        if (!requireContactVerification) throw new ApiException(404, "NOT_FOUND", "Contact verification is currently disabled.");
-        verification.requireAvailable();
-        if (!Tokens.valid(proof.registrationRef()) || proof.channel() == null || !CHANNELS.contains(proof.channel())
-                || proof.code() == null || !proof.code().matches("[0-9]{8}")) throw proofRejected();
+    public void reset(ResetRequest input, String requestId) {
+        String email = verification.address(input.email());
+        policy.validate(input.password(), input.confirmPassword());
+        UUID accountId = confirmRecovery(email, "Reset", input.code());
+        repository.changePassword(accountId, passwords.encode(input.password()));
+        invalidateAccess(accountId, email);
+        audit(accountId, "reset_password", requestId);
+    }
 
-        var ids = repository.lockRegistration(Tokens.digest(proof.registrationRef()));
-        if (ids.isEmpty()) throw proofRejected();
-        var state = state(proof.registrationRef()).orElseThrow(IdentityServiceImpl::proofRejected);
-        if (proof.channel().equals("email") ? !state.emailRequired() : !state.phoneRequired()) throw proofRejected();
-        if (!Tokens.equal(verification.code(proof.registrationRef(), proof.channel()), proof.code())) throw proofRejected();
-
-        if (proof.channel().equals("email") ? state.emailVerified() : state.phoneVerified()) {
-            return verificationResult(state);
+    @Override
+    @Transactional
+    public OffsetDateTime deactivate(ActorRecord actor, DeactivateRequest input, String requestId) {
+        var account = repository.lockDeactivation(actor.id(), actor.sessionId())
+                .orElseThrow(() -> new ApiException(403, "VERIFIED_EMAIL_REQUIRED",
+                        "A verified email is required to deactivate your account."));
+        if (!PasswordPolicy.bounded(input.current()) || !passwords.matches(input.current(), account.passwordHash())) {
+            throw new ApiException(400, "INCORRECT_PASSWORD", "Check your current password.");
         }
-
-        var changed = repository.verify(proof.channel(), state.accountId())
-                .orElseThrow(IdentityServiceImpl::proofRejected);
-
-        if (changed.status().equals("active")) provisionPersonalProject(changed.accountId());
-        audit(changed.accountId(), changed.status().equals("active") ? "activate_account" : "verify_contact", requestId);
-        return verificationResult(changed);
-    }
-
-    @Override
-    public List<VerificationMessageDTO> developmentInbox(String reference) {
-        if (!requireContactVerification || !verification.enabled()) throw new ApiException(404, "NOT_FOUND", "The requested content was not found.");
-        var state = state(reference).orElseThrow(IdentityServiceImpl::proofRejected);
-        if (!state.status().equals("pending")) return List.of();
-        List<VerificationMessageDTO> messages = new ArrayList<>(2);
-        if (state.emailRequired() && !state.emailVerified()) messages.add(new VerificationMessageDTO("email", verification.code(reference, "email")));
-        if (state.phoneRequired() && !state.phoneVerified()) messages.add(new VerificationMessageDTO("phone", verification.code(reference, "phone")));
-        return messages;
+        var expires = repository.deactivateAccount(actor.id(), actor.sessionId())
+                .orElseThrow(ApiException::unauthenticated);
+        invalidateAccess(actor.id(), account.emailKey());
+        audit(actor.id(), "deactivate_account", requestId);
+        return expires;
     }
 
     @Override
     @Transactional
-    public LoginResultRecord login(LoginRequest input, String requestId) {
+    public void restore(RestoreRequest input, String requestId) {
+        String email = verification.address(input.email());
+        UUID accountId = confirmRecovery(email, "Restore", input.code());
+        if (repository.restoreAccount(accountId) != 1) throw invalidCode();
+        invalidateAccess(accountId, email);
+        audit(accountId, "restore_account", requestId);
+    }
+
+    private UUID confirmRecovery(String email, String purpose, String code) {
+        UUID id = repository.lockRecoveryAccount(email, purpose).orElseThrow(IdentityServiceImpl::invalidCode);
+        verification.confirm(email, purpose, code);
+        return id;
+    }
+
+    private static ApiException invalidCode() {
+        return new ApiException(400, "INVALID_CODE", "Invalid or expired verification code.");
+    }
+
+    private void invalidateAccess(UUID accountId, String email) {
+        repository.clearProofs(email);
+        for (var device : repository.activeDevices(accountId)) revoke(device.id(), accountId);
+    }
+
+    @Override
+    @Transactional
+    public LoginResultRecord login(LoginRequest input, ActorRecord current, String agent, String requestId) {
         String identifier = requiredTrimmed(input.identifier(), 254);
         // Existing accounts may have passwords created under the previous registration policy.
-        if (!boundedPassword(input.password())) throw ApiException.unauthenticated();
-        var credentials = repository.credentials(identifier.contains("@"), key(identifier))
-                .map(row -> new CredentialsRecord(new UserDTO(row.id(), row.displayName(), row.username()), row.passwordHash()));
-        boolean matches = passwords.matches(input.password(), credentials.map(CredentialsRecord::hash).orElse(missingAccountHash));
+        if (!PasswordPolicy.bounded(input.password())) throw ApiException.unauthenticated();
+        var credentials = repository.credentials(identifier.contains("@"), key(identifier));
+        boolean matches = passwords.matches(input.password(), credentials.map(LoginCredentialRecord::passwordHash).orElse(missingAccountHash));
         if (!matches || credentials.isEmpty()) throw ApiException.unauthenticated();
 
-        UserDTO user = credentials.get().user();
+        var row = credentials.get();
+        if (row.deactivated()) {
+            throw new ApiException(403, "ACCOUNT_DEACTIVATED", "This account is deactivated. Use Restore account.");
+        }
+        UserDTO user = new UserDTO(row.id(), row.displayName(), row.username());
+        // The credential row is locked until session replacement and creation commit.
+        if (current != null && current.id().equals(user.id())) revoke(current.sessionId(), user.id());
+        var devices = repository.activeDevices(user.id());
+        if (devices.size() >= 5) {
+            if (input.replace() == null) return new LoginResultRecord(null, null, devices);
+            if (devices.stream().noneMatch(device -> device.id().equals(input.replace()))
+                    || !revoke(input.replace(), user.id())) {
+                throw new ApiException(409, "DEVICE_CHANGED", "Device list changed. Sign in again.");
+            }
+            audit(user.id(), "replace_session", requestId);
+            if (devices.size() > 5) return new LoginResultRecord(null, null, repository.activeDevices(user.id()));
+        }
         String token = Tokens.random();
-        repository.createSession(UUID.randomUUID(), user.id(), Tokens.digest(token));
+        repository.createSession(UUID.randomUUID(), user.id(), Tokens.digest(token), agent.substring(0, Math.min(200, agent.length())));
         audit(user.id(), "login", requestId);
-        return new LoginResultRecord(new SessionResponse(user, Tokens.csrf(token)), token);
+        return new LoginResultRecord(new SessionResponse(user, Tokens.csrf(token)), token, null);
     }
 
     @Override
     public Optional<AuthenticatedUserRecord> authenticate(String token) {
         if (!Tokens.valid(token)) return Optional.empty();
         return repository.authenticate(Tokens.digest(token))
-                .map(row -> new AuthenticatedUserRecord(new ActorRecord(row.accountId(), row.sessionId()),
-                        new UserDTO(row.accountId(), row.displayName(), row.username())));
+                .map(row -> {
+                    repository.touchSession(row.sessionId());
+                    return new AuthenticatedUserRecord(new ActorRecord(row.accountId(), row.sessionId()),
+                        new UserDTO(row.accountId(), row.displayName(), row.username()));
+                });
     }
 
     @Override
     public ContactResponse contact(ActorRecord actor) {
         return repository.contact(actor.id(), actor.sessionId())
-                .map(contact -> new ContactResponse(contact.email(), contact.phone()))
+                .map(contact -> new ContactResponse(contact.email(), contact.phone(), contact.emailVerified()))
                 .orElseThrow(ApiException::unauthenticated);
     }
 
     @Override
     @Transactional
     public void logout(ActorRecord actor, String requestId) {
-        int count = repository.revokeSession(actor.sessionId(), actor.id());
-        repository.releaseLeases(actor.sessionId());
-        if (count == 1) audit(actor.id(), "logout", requestId);
+        if (revoke(actor.sessionId(), actor.id())) audit(actor.id(), "logout", requestId);
+    }
+
+    private boolean revoke(UUID sessionId, UUID accountId) {
+        if (repository.revokeSession(sessionId, accountId) == 0) return false;
+        repository.releaseLeases(sessionId);
+        return true;
     }
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
     public void cleanExpired() {
+        repository.cleanProofs();
         repository.cleanExpired();
-    }
-
-    private Optional<RegistrationStateRecord> state(String reference) {
-        if (!Tokens.valid(reference)) return Optional.empty();
-        return repository.state(Tokens.digest(reference));
-    }
-
-    private VerificationResponse verificationResult(RegistrationStateRecord state) {
-        List<String> channels = new ArrayList<>(2);
-        if (state.emailVerified()) channels.add("email");
-        if (state.phoneVerified()) channels.add("phone");
-        return new VerificationResponse(state.status().equals("active") ? "active" : "verification_required", channels);
     }
 
     private void provisionPersonalProject(UUID accountId) {
@@ -209,29 +215,5 @@ public class IdentityServiceImpl implements IdentityService {
 
     private static String key(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
-    }
-
-    private static String normalizePhone(String value) {
-        String input = requiredTrimmed(value, 40);
-        if (!input.matches("[+][0-9() .-]+")) throw ApiException.invalid();
-        String phone = input.replaceAll("[() .-]", "");
-        if (!phone.matches("[+][1-9][0-9]{1,14}")) throw ApiException.invalid();
-        return phone;
-    }
-
-    private static boolean validPassword(String password) {
-        return boundedPassword(password) && password.codePointCount(0, password.length()) >= 8
-                && password.matches("(?s).*[a-z].*") && password.matches("(?s).*[A-Z].*")
-                && password.matches("(?s).*[0-9].*") && password.matches("(?s).*[\\p{P}\\p{S}].*");
-    }
-
-    private static boolean boundedPassword(String password) {
-        if (password == null || password.length() > 256 || password.indexOf(0) >= 0) return false;
-        int size = password.codePointCount(0, password.length());
-        return size >= 1 && size <= 128;
-    }
-
-    private static ApiException proofRejected() {
-        return new ApiException(400, "INVALID_REQUEST", "The verification code is invalid or the registration has expired.");
     }
 }

@@ -6,6 +6,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from email import message_from_bytes
 from pathlib import Path
 import re
 import secrets
@@ -87,52 +88,61 @@ class Browser:
             body={"identifier": identifier, "password": TEST_PASSWORD},
         )
         assert status == 200
-        assert "HttpOnly" in headers.get("Set-Cookie", ""), "session cookie must be HttpOnly"
+        cookie = headers.get("Set-Cookie", "")
+        assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Max-Age=2592000" in cookie
         assert set(value["user"]) == {"id", "displayName", "username"}
         self.csrf = value["csrfToken"]
         assert self.csrf
         return value["user"]
 
 
-def account(username, number, *, email=None, phone=None, password=TEST_PASSWORD):
+INVITED = """fixture_owner fixture_deputy fixture_outsider fixture_browser valid_password_8 valid_password_128
+    expired_fixture duplicate_email first_race second_race recover.me
+    agent_pipeline archive_owner chat_owner chat_guest chat_pipeline device_owner device_outsider
+    flow_owner flow_outsider git_owner git_pipeline launch_owner local_owner node_jobs_owner repair_jobs_owner
+    repair_owner repair_guest repair_deputy repair_pipeline run_owner run_outsider permission_owner""".split()
+
+
+class TestInbox:
+    def __init__(self):
+        self.codes = {}
+
+    async def handle_DATA(self, server, session, envelope):
+        message = message_from_bytes(envelope.content)
+        text = message.get_payload(decode=True).decode()
+        code = re.search(r"AgentShip code is ([A-Za-z0-9_-]{12})", text)
+        assert code and len(envelope.rcpt_tos) == 1
+        self.codes[envelope.rcpt_tos[0].lower()] = code.group(1)
+        return "250 Accepted"
+
+
+inbox = TestInbox()
+
+
+def account(username, number, *, email=None, password=TEST_PASSWORD):
     return {
         "name": f"Fixture {number}",
         "username": username,
         "email": email or f"{username}@example.invalid",
-        "phone": phone or f"+1202555{number:04d}",
+        "adult": "yes",
         "password": password,
         "confirmPassword": password,
     }
 
 
-def verify_channels(browser, registration):
-    query = urlencode({"registrationRef": registration["registrationRef"]})
-    result = browser.get("/api/dev/registration-messages?" + query)
-    codes = {message["channel"]: message["code"] for message in result["messages"]}
-    assert set(codes) == {"email", "phone"}
-    return codes
-
-
-def verify(browser, receipt, channel, code, expected=200):
-    return browser.post("/api/register/verify", {
-        "registrationRef": receipt["registrationRef"], "channel": channel, "code": code,
-    }, expected)
+def request_code(browser, email, purpose="Register", eligible=True):
+    inbox.codes.pop(email.lower(), None)
+    result = browser.post("/api/auth/code", {"email": email, "purpose": purpose})
+    assert result == {"accepted": True}
+    code = inbox.codes.get(email.lower())
+    assert bool(code) == eligible
+    return code
 
 
 def create_account(browser, payload):
-    receipt = browser.post("/api/register", payload, 202)
-    assert receipt["status"] == "verification_required"
-    assert set(receipt["requiredChannels"]) == {"email", "phone"}
-    assert set(receipt) == {"status", "requiredChannels", "registrationRef", "expiresAt"}
-    login = {"identifier": payload["username"], "password": payload["password"]}
-    browser.post("/api/login", login, 401)
-    codes = verify_channels(browser, receipt)
-    verify(browser, receipt, "email", "invalid-fixture-code", 400)
-    first = verify(browser, receipt, "email", codes["email"])
-    assert first == {"status": "verification_required", "verifiedChannels": ["email"]}
-    browser.post("/api/login", login, 401)
-    second = verify(browser, receipt, "phone", codes["phone"])
-    assert second["status"] == "active" and set(second["verifiedChannels"]) == {"email", "phone"}
+    code = request_code(browser, payload["email"])
+    receipt = browser.post("/api/register", {**payload, "code": code}, 202)
+    assert receipt == {"status": "active"}
     assert browser.get("/api/me")["user"] is None
     return browser.login(payload["email"].upper())
 
@@ -144,17 +154,30 @@ def error_code(body, expected):
 def test_identity(origin, connect):
     anon, owner, deputy, outsider = (Browser(origin) for _ in range(4))
     assert anon.get("/api/me") == {"user": None, "csrfToken": None}
+    assert anon.get("/api/auth/info") == {"localInbox": False}
     anon.get("/api/me/contact", 401)
     anon.get("/api/projects", 401)
-    for password in ("Aa1!xxx", "Aa1!" + "x" * 125, "UPPER123!", "lower123!", "NoNumber!", "NoSymbol1", "Space123 "):
-        anon.post("/api/register", account("bad_password", 108, password=password), 400)
+    for password in ("Aa1!xxx", "Aa1!" + "x" * 125, "UPPER123!", "lower123!", "NoNumber!", "NoSymbol1", "Space123 ", "Password123!", "Aa1!Aa1!"):
+        problem = anon.post("/api/register", account("bad_password", 108, password=password), 400)
+        error_code(problem, "COMMON_PASSWORD" if password in ("Password123!", "Aa1!Aa1!") else "PASSWORD_RULES")
     mismatch = account("bad_password", 108)
     mismatch["confirmPassword"] = "another synthetic phrase"
-    anon.post("/api/register", mismatch, 400)
-    anon.post("/api/register", account("x" * 101, 109, email="overlimit@example.invalid"), 400)
-    for index, size in enumerate((8, 128), start=130):
-        anon.post("/api/register", account(f"valid_password_{size}", index, password="Aa1!" + "x" * (size - 4)), 202)
-    anon.post("/api/register", account("x" * 100, 132, email="atlimit@example.invalid"), 202)
+    error_code(anon.post("/api/register", mismatch, 400), "PASSWORD_MISMATCH")
+    for name in ("ab", "x" * 31, "bad-name"):
+        error_code(anon.post("/api/register", account(name, 109), 400), "INVALID_USERNAME")
+    uninvited = account("uninvited", 110)
+    request_code(anon, uninvited["email"], eligible=False)
+    anon.post("/api/register", {**uninvited, "code": "not-eligible"}, 400)
+    anon.post("/api/auth/code", {"email": "bad", "purpose": "Register"}, 400)
+    anon.post("/api/auth/code", {"email": uninvited["email"], "purpose": "Unknown"}, 400)
+    anon.post("/api/auth/code", {"email": uninvited["email"], "purpose": "Register"}, 403, origin="https://example.invalid")
+    for size in (8, 128):
+        data = account(f"valid_password_{size}", size, password="Ää٣!" + "x" * (size - 4))
+        proof = request_code(anon, data["email"])
+        anon.post("/api/register", {**data, "code": proof, "adult": "no"}, 400)
+        anon.post("/api/register", {**data, "code": proof, "name": "x" * 51}, 400)
+        anon.post("/api/register", {**data, "code": proof}, 202)
+        anon.post("/api/register", {**data, "code": proof}, 400)
 
     owner_info = create_account(owner, account("fixture_owner", 101))
     deputy_info = create_account(deputy, account("fixture_deputy", 102))
@@ -165,7 +188,7 @@ def test_identity(origin, connect):
     assert state["user"] == owner_info and state["csrfToken"]
     assert "email" not in state["user"] and "phone" not in state["user"]
     _, headers, contact = owner.call("GET", "/api/me/contact", expected=200)
-    assert contact == {"email": "fixture_owner@example.invalid", "phone": "+12025550101"}
+    assert contact == {"email": "fixture_owner@example.invalid", "phone": None, "emailVerified": True}
     assert "no-store" in headers.get("Cache-Control", "")
     assert deputy.get("/api/me/contact")["email"] == "fixture_deputy@example.invalid"
     assert outsider.get("/api/me/contact")["email"] == "fixture_outsider@example.invalid"
@@ -173,42 +196,146 @@ def test_identity(origin, connect):
     owner.post("/api/logout", expected=403, origin="http://127.0.0.1:1")
     assert owner.get("/api/me")["user"]["id"] == owner_info["id"]
 
-    for payload in (
-        account("FIXTURE_OWNER", 121),
-        account("duplicate_email", 122, email="FIXTURE_OWNER@EXAMPLE.INVALID"),
-        account("duplicate_phone", 123, phone="+1 (202) 555-0101"),
-    ):
-        conflict = anon.post("/api/register", payload, 409)
-        error_code(conflict, "IDENTIFIER_UNAVAILABLE")
-
-    race = threading.Barrier(2)
-    def concurrent_registration(index):
-        browser = Browser(origin)
-        race.wait(timeout=5)
-        return browser.call("POST", "/api/register", expected=(202, 409), body=account(
-            ["concurrent_fixture", "CONCURRENT_FIXTURE"][index], 124 + index,
-        ))[0]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        assert sorted(executor.map(concurrent_registration, range(2))) == [202, 409]
-
-    expiring = account("expired_fixture", 126)
-    first = anon.post("/api/register", expiring, 202)
-    codes = verify_channels(anon, first)
-    verify(anon, first, "email", codes["email"])
+    # Reproduce an older account without verified contact information.
     with connect() as connection:
-        cursor = connection.execute(
-            "UPDATE agentship_design.account SET created_at = clock_timestamp() - interval '25 hours' "
-            "WHERE username_key = %s", ("expired_fixture",),
+        connection.execute(
+            "INSERT INTO agentship_design.account (id, display_name, username, username_key, email, "
+            "email_login_key, password_hash, status, verification_required) "
+            "SELECT gen_random_uuid(), 'Legacy', 'old-name', 'old-name', 'legacy@example.invalid', "
+            "'legacy@example.invalid', password_hash, 'active', false FROM agentship_design.account "
+            "WHERE username_key = 'fixture_owner'"
         )
-        assert cursor.rowcount == 1
-    verify(anon, first, "phone", codes["phone"], 400)
-    renewed = anon.post("/api/register", expiring, 202)
-    assert first["registrationRef"] != renewed["registrationRef"]
-    verify(anon, first, "email", codes["email"], 400)
+    legacy = Browser(origin)
+    assert legacy.login("OLD-NAME")["username"] == "old-name"
+    request_code(anon, "legacy@example.invalid", "Reset", eligible=False)
+    assert not legacy.get("/api/me/contact")["emailVerified"]
+    legacy.post("/api/account/deactivate", {"current": TEST_PASSWORD}, 403)
+    with connect() as connection:
+        connection.execute(
+            "UPDATE agentship_design.account_session SET created_at = now() - interval '31 days', "
+            "last_used = now() - interval '31 days', expires_at = now() - interval '1 day' "
+            "WHERE account_id = (SELECT id FROM agentship_design.account WHERE username_key = 'old-name')"
+        )
+    assert legacy.get("/api/me")["user"] is None
+    request_code(anon, "FIXTURE_OWNER@EXAMPLE.INVALID", eligible=False)
+    expiring = account("expired_fixture", 126)
+    email = expiring["email"]
+    first = request_code(anon, email)
+    second = request_code(anon, email)
+    anon.post("/api/register", {**expiring, "code": first}, 400)
+    anon.post("/api/register", {**uninvited, "code": second}, 400)
+    with connect() as connection:
+        assert connection.execute(
+            "UPDATE agentship_design.email_proof SET expires_at = clock_timestamp() - interval '1 minute' "
+            "WHERE email_key = %s", (email,),
+        ).rowcount == 1
+    anon.post("/api/register", {**expiring, "code": second}, 400)
     anon.post("/api/login", {"identifier": "expired_fixture", "password": TEST_PASSWORD}, 401)
     assert Browser(origin).login("FIXTURE_OWNER")["id"] == owner_info["id"]
-    print("PASS HTTP registration, activation, expiry/reuse, concurrent duplicates, session, self-contact and CSRF")
+
+    # Race two invited addresses for the same username. The losing proof must survive rollback.
+    race = threading.Barrier(2)
+    attempts = []
+    for alias in ("first_race", "second_race"):
+        payload = account("Concurrent_Fixture", 124, email=alias + "@example.invalid")
+        payload["code"] = request_code(anon, payload["email"])
+        attempts.append(payload)
+
+    def concurrent_registration(payload):
+        race.wait(timeout=5)
+        return Browser(origin).call("POST", "/api/register", expected=(202, 409), body=payload)[0]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = list(executor.map(concurrent_registration, attempts))
+        assert sorted(statuses) == [202, 409]
+    retry = attempts[statuses.index(409)]
+    anon.post("/api/register", {**retry, "username": "reset.agent"}, 202)
+    sessions = [Browser(origin) for _ in range(5)]
+    for device in sessions:
+        assert device.login("RESET.AGENT")["username"] == "reset.agent"
+    sessions[-1].login("reset.agent")
+    sixth = Browser(origin)
+    credentials = {"identifier": "reset.agent", "password": TEST_PASSWORD}
+    sixth.post("/api/login", {**credentials, "password": "incorrect"}, 401)
+    _, headers, selection = sixth.call("POST", "/api/login", expected=200, body=credentials)
+    assert len(selection["devices"]) == 5 and not headers.get("Set-Cookie")
+    assert sixth.get("/api/me")["user"] is None
+    sixth.post("/api/login", {**credentials, "replace": str(uuid4())}, 409)
+    target = selection["devices"][-1]["id"]
+    assert sixth.post("/api/login", {**credentials, "replace": target})["user"]
+    assert sessions[0].get("/api/me")["user"] is None
+    assert all(device.get("/api/me")["user"] for device in sessions[1:])
+    new_password = TEST_PASSWORD + "2"
+    reset = {"email": retry["email"], "password": new_password, "confirmPassword": new_password}
+    anon.post("/api/auth/reset", {**reset, "code": retry["code"]}, 400)
+    reset["code"] = request_code(anon, retry["email"], "Reset")
+    anon.post("/api/auth/reset", reset)
+    anon.post("/api/auth/reset", reset, 400)
+    assert all(device.get("/api/me")["user"] is None for device in [*sessions, sixth])
+    sixth.post("/api/login", credentials, 401)
+    assert sixth.post("/api/login", {**credentials, "password": new_password})["user"]
+    print("PASS invitations, age, one-time email codes, concurrent signup, devices, password reset and CSRF")
     return owner, deputy, outsider, owner_info, deputy_info
+
+
+def test_recovery(origin, connect):
+    user, guest, other = Browser(origin), Browser(origin), Browser(origin)
+    details = account("recover.me", 170)
+    email = details["email"]
+    credentials = {"identifier": email, "password": TEST_PASSWORD}
+    identity = create_account(user, details)
+    other.login("recover.me")
+    request_code(guest, email, "Restore", eligible=False)
+    request_code(guest, "missing@example.invalid", "Restore", eligible=False)
+    previous = request_code(guest, email, "Reset")
+
+    current = {"current": TEST_PASSWORD}
+    guest.post("/api/account/deactivate", current, 401)
+    user.post("/api/account/deactivate", current, 403, csrf=False)
+    user.post("/api/account/deactivate", {"current": "incorrect"}, 400)
+    assert other.get("/api/me")["user"] == identity
+    _, headers, response = user.call("POST", "/api/account/deactivate", body=current, expected=200)
+    assert "Max-Age=0" in headers.get("Set-Cookie", "") and response["restoreUntil"]
+    assert user.get("/api/me")["user"] is None
+    with connect() as db:
+        assert db.execute("SELECT count(*) FROM agentship_design.email_proof WHERE email_key=%s", (email,)).fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM agentship_design.account_session WHERE account_id=%s "
+                          "AND revoked_at IS NULL", (identity["id"],)).fetchone() == (0,)
+    assert other.get("/api/me")["user"] is None
+    guest.post("/api/login", {**credentials, "password": "wrong"}, 401)
+    error_code(guest.post("/api/login", credentials, 403), "ACCOUNT_DEACTIVATED")
+    proof = {"email": email, "code": request_code(guest, email, "Restore")}
+    guest.post("/api/auth/restore", {**proof, "code": previous}, 400)
+    guest.post("/api/auth/restore", {**proof, "email": "missing@example.invalid"}, 400)
+    guest.post("/api/auth/restore", proof, 403, origin="https://example.invalid")
+    reset = {"email": email, "password": TEST_PASSWORD, "confirmPassword": TEST_PASSWORD}
+    guest.post("/api/auth/reset", {**reset, "code": proof["code"]}, 400)
+    reset["code"] = request_code(guest, email, "Reset")
+    guest.post("/api/auth/restore", {**proof, "code": reset["code"]}, 400)
+    guest.post("/api/auth/reset", reset)
+    guest.post("/api/auth/restore", proof, 400)
+    guest.post("/api/login", credentials, 403)
+    proof["code"] = request_code(guest, email, "Restore")
+    guest.post("/api/auth/restore", proof)
+    guest.post("/api/auth/restore", proof, 400)
+    assert guest.get("/api/me")["user"] is None
+    assert other.get("/api/me")["user"] is None
+    assert user.login(email.upper()) == identity
+
+    user.post("/api/account/deactivate", current)
+    proof["code"] = request_code(guest, email, "Restore")
+    with connect() as db:
+        db.execute("UPDATE agentship_design.account SET deactivated_at=now()-interval '720 hours' "
+                   "WHERE id=%s", (identity["id"],))
+    guest.post("/api/auth/restore", proof, 400)
+    request_code(guest, email, "Restore", eligible=False)
+    with connect() as db:
+        db.execute("UPDATE agentship_design.account SET status='revoked', deactivated_at=now() "
+                   "WHERE id=%s", (identity["id"],))
+    guest.post("/api/auth/restore", proof, 400)
+    request_code(guest, email, "Restore", eligible=False)
+    guest.post("/api/login", credentials, 401)
+    print("PASS restore window, revoked accounts, code isolation, single use and fresh sign-in")
 
 
 def query(path, **parameters):
@@ -391,16 +518,20 @@ def postgres(tools, scratch):
 
 @contextmanager
 def platform(java, jar, scratch, database_port, app_port, key, name):
+    from aiosmtpd.controller import Controller
+    mailbox = Controller(inbox, hostname="127.0.0.1", port=free_port())
+    inbox.codes.clear()
     env = {**os.environ, "AGENTSHIP_JDBC_URL": f"jdbc:postgresql://127.0.0.1:{database_port}/postgres",
            "AGENTSHIP_DB_USER": "design_check", "AGENTSHIP_DB_PASSWORD": "",
            "AGENTSHIP_PORT": str(app_port), "AGENTSHIP_BIND_ADDRESS": "127.0.0.1",
-           "AGENTSHIP_SECURE_COOKIE": "false", "AGENTSHIP_LOCAL_VERIFICATION": "true",
-           "AGENTSHIP_REQUIRE_CONTACT_VERIFICATION": "true",
-           "AGENTSHIP_VERIFICATION_KEY": key}
+           "AGENTSHIP_SECURE_COOKIE": "false", "AGENTSHIP_MAIL_FROM": "noreply@example.invalid",
+           "SPRING_MAIL_HOST": "127.0.0.1", "SPRING_MAIL_PORT": str(mailbox.port),
+           "AGENTSHIP_INVITES": ",".join(name + "@example.invalid" for name in INVITED)}
     origin, log = f"http://127.0.0.1:{app_port}", scratch / f"{name}.log"
     with log.open("wb") as output:
         process = subprocess.Popen([java, "-jar", jar], env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
+            mailbox.start()
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline and process.poll() is None:
                 try:
@@ -415,6 +546,7 @@ def platform(java, jar, scratch, database_port, app_port, key, name):
                 raise RuntimeError("AgentShip did not become ready:\n" + "\n".join(tail))
             yield origin
         finally:
+            mailbox.stop(no_assert=True)
             if process.poll() is None:
                 process.terminate()
                 try:
@@ -424,6 +556,7 @@ def platform(java, jar, scratch, database_port, app_port, key, name):
                     process.wait(timeout=5)
     contents = log.read_text(errors="replace")
     assert TEST_PASSWORD not in contents and key not in contents, "credentials appeared in server logs"
+    assert not any(code in contents for code in inbox.codes.values()), "email code appeared in server logs"
 
 
 def test_chrome(cli, origin, scratch, journeys):
@@ -487,6 +620,7 @@ def main():
                          "workflow editor, missing end/routes and cycle guards, fork/join, Agent order, reopen and mobile reflow"),
                     ])
             with platform(args.java, args.jar, scratch, database_port, app_port, key, "restart") as origin:
+                test_recovery(origin, connect)
                 reloaded = Browser(origin, deputy.cookies)
                 restored = reloaded.get("/api/me")
                 assert restored["user"] == deputy_info
@@ -502,6 +636,7 @@ def main():
                     assert migrations[:2] == [("1", True), ("2", True)] and all(ok for _, ok in migrations), migrations
                     audit = connection.execute("SELECT action, to_jsonb(e)::text FROM agentship_design.audit_event e").fetchall()
                     assert {"register", "verify_contact", "activate_account", "login", "logout", "create",
+                            "reset_password", "deactivate_account", "restore_account",
                             "update", "add_deputy", "remove_deputy", "transfer"} <= {action for action, _ in audit}
                     assert all(TEST_PASSWORD not in event and key not in event and "@example.invalid" not in event
                                for _, event in audit), "credentials or contact data appeared in audit events"

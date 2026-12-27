@@ -1,15 +1,38 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ApiError, errorText, queryPath, request, type RegistrationReceipt, type RegistrationVerification,
-  type Session, type VerificationChannel, type VerificationReceipt } from './api';
+import { ApiError, errorText, request, type Session } from './api';
 import { Button, Field, formData } from './ui';
 import { Brand } from './brand';
 import { MissionScene } from './mission-scene';
-import { internationalPhone, type PhoneCountry } from './phone-number';
-import { PhoneCountryPicker } from './phone-country-picker';
 import { PasswordField } from './password-field';
 
-const channelLabels = { email: 'Email', phone: 'Phone number' };
+type Device = { id: string; label: string; lastUsed: string };
+
+function deviceName(label: string) {
+  const browser = ['Edg', 'Firefox', 'Chrome', 'Safari'].find(name => label.includes(name));
+  const os = ['Android', 'iPhone', 'iPad', 'Windows', 'Mac', 'Linux'].find(name => label.includes(name));
+  return [browser === 'Edg' ? 'Edge' : browser ?? 'Browser', os].filter(Boolean).join(' · ');
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+function LocalInboxLink() {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)) return;
+    const controller = new AbortController();
+    request<{ localInbox: boolean }>('/auth/info', { signal: controller.signal })
+      .then(info => setEnabled(info.localInbox))
+      .catch(() => { /* Signup still works without the local shortcut. */ });
+    return () => controller.abort();
+  }, []);
+  return enabled ? <a className="local-inbox" href="http://127.0.0.1:4414/" target="_blank" rel="noopener noreferrer">
+    Open local inbox<span className="sr-only"> (opens in a new tab)</span>
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M8 4H4v12h12v-4M11 3h6v6M17 3l-9 9" />
+    </svg>
+  </a> : null;
+}
 
 type AuthMessage = { text: string; tone: 'error' | 'success' };
 function AuthMessageToast({ message }: { message: AuthMessage }) {
@@ -42,27 +65,23 @@ function AuthMessages({ messages }: { messages: AuthMessage[] }) {
 function passwordChecks(password: string) {
   return [
     { label: 'At least 8 characters', met: [...password].length >= 8 },
-    { label: 'At least one lowercase letter', met: /[a-z]/.test(password) },
-    { label: 'At least one uppercase letter', met: /[A-Z]/.test(password) },
-    { label: 'At least one number', met: /[0-9]/.test(password) },
+    { label: 'At least one lowercase letter', met: /\p{Ll}/u.test(password) },
+    { label: 'At least one uppercase letter', met: /\p{Lu}/u.test(password) },
+    { label: 'At least one number', met: /\p{Nd}/u.test(password) },
     { label: 'At least one symbol (such as !, @ or #)', met: /[\p{P}\p{S}]/u.test(password) },
   ];
 }
 
-function validRegistrationPassword(password: string) {
-  return passwordChecks(password).every(check => check.met) && [...password].length <= 128 && !password.includes('\0');
-}
-
 type Props = {
-  route: 'login' | 'register';
+  initialNotice: string;
+  route: 'login' | 'register' | 'reset' | 'restore';
   navigate: (path: string) => void;
   onLogin: (session: Session) => void;
 };
 
-export function Auth({ route, navigate, onLogin }: Props) {
-  const [registration, setRegistration] = useState<VerificationReceipt | null>(null);
-  const [notice, setNotice] = useState('');
-  useEffect(() => { window.scrollTo(0, 0); }, [route, registration]);
+export function Auth({ route, navigate, onLogin, initialNotice }: Props) {
+  const [notice, setNotice] = useState(initialNotice);
+  useEffect(() => { window.scrollTo(0, 0); }, [route]);
   return (
     <main className="auth futuristic-shell" data-motion="enabled">
       <div className="ambient-field" aria-hidden="true"><i /><i /><span /></div>
@@ -77,158 +96,191 @@ export function Auth({ route, navigate, onLogin }: Props) {
         <p className="auth-caption"><span className="signal-dot" /> LOCAL EXECUTION <span className="caption-divider">/</span> CONNECTED INTELLIGENCE</p>
       </section>
       <div className="auth-form" data-route={route}>
-        {route === 'register' && registration
-          ? <Verification receipt={registration}
-              onCancel={() => setRegistration(null)}
-              onComplete={() => {
-                setRegistration(null);
-                setNotice('Your account is active. You can now sign in.');
-                navigate('/login');
-              }} />
-          : <Credentials key={route} registration={route === 'register'} notice={notice}
-              onRegistration={receipt => {
-                if (receipt.status === 'active') {
-                  setNotice('Account created. You can now sign in with your username.');
-                  navigate('/login');
-                } else setRegistration(receipt);
-              }} onLogin={onLogin}
-              switchRoute={() => { setRegistration(null); setNotice(''); navigate(route === 'register' ? '/login' : '/register'); }} />}
+        <Credentials key={route} route={route} notice={notice} onLogin={onLogin}
+          navigate={(path, message = '') => { setNotice(message); navigate(path); }} />
       </div>
     </main>
   );
 }
 
-function Credentials({ registration, notice, onRegistration, onLogin, switchRoute }: {
-  registration: boolean;
+function Credentials({ route, notice, onLogin, navigate }: {
+  route: Props['route'];
   notice: string;
-  onRegistration: (receipt: RegistrationReceipt) => void;
-  onLogin: (session: Session) => void;
-  switchRoute: () => void;
+  onLogin: Props['onLogin'];
+  navigate: (path: string, message?: string) => void;
 }) {
+  const registration = route === 'register';
+  const restoring = route === 'restore';
+  const needsCode = route !== 'login';
+  const newPassword = registration || route === 'reset';
+  const action = { login: 'Sign in', register: 'Create account', reset: 'Reset password', restore: 'Restore account' }[route];
+  const hint = {
+    login: '',
+    register: 'Use the email address on your invitation.',
+    reset: 'Request a code to choose a new password. Resetting signs you out on all devices.',
+    restore: 'Restore a deactivated account within 30 days. Your password will stay the same.',
+  }[route];
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [adult, setAdult] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [passwordValue, setPasswordValue] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [phoneCountry, setPhoneCountry] = useState<PhoneCountry>('MY');
-  const [details, setDetails] = useState({ name: '', username: '', email: '', phone: '' });
-  const [emailNativeValid, setEmailNativeValid] = useState(false);
+  const [details, setDetails] = useState({ name: '', username: '', email: '', code: '' });
   const [touched, setTouched] = useState<Partial<Record<keyof typeof details, boolean>>>({});
-  const phoneInput = useRef<HTMLInputElement>(null);
   const checks = passwordChecks(passwordValue);
-  const passwordReady = validRegistrationPassword(passwordValue);
-  const mismatched = registration && confirmation.length > 0 && passwordValue !== confirmation;
-  const phone = internationalPhone(details.phone, phoneCountry);
+  const passwordReady = checks.every(check => check.met) && [...passwordValue].length <= 128 && !passwordValue.includes('\0');
+  const passwordsMatch = newPassword && passwordReady && confirmation.length > 0
+    ? passwordValue === confirmation : undefined;
   const fieldErrors = {
-    name: !details.name.trim() || [...details.name].length > 100 || details.name.includes('\0') ? 'Enter your name (up to 100 characters).' : '',
-    username: !/^[A-Za-z0-9_-]{1,100}$/.test(details.username) ? 'Use 1–100 letters, numbers, underscores, or hyphens for your username.' : '',
-    email: details.email.trim() && (!emailNativeValid || details.email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(details.email.trim())) ? 'Enter a valid email address or leave it blank.' : '',
-    phone: details.phone.trim() && !phone ? 'Enter a valid phone number for the selected country, without an extension.' : '',
+    name: registration && (!details.name.trim() || [...graphemes.segment(details.name.trim())].length > 50)
+      ? 'Enter a display name of up to 50 characters.' : '',
+    username: registration && !/^[a-zA-Z0-9_.]{3,30}$/.test(details.username)
+      ? 'Use 3–30 letters, digits, underscores or periods.' : '',
+    email: !/^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/.test(details.email.trim()) ? 'Enter a valid email.' : '',
+    code: !/^[A-Za-z0-9_-]{12}$/.test(details.code.trim()) ? 'Enter the 12-character code from your email.' : '',
   };
-  const registrationReady = passwordReady && confirmation === passwordValue && !Object.values(fieldErrors).some(Boolean);
+  const ready = (!newPassword || passwordsMatch === true) && (!registration || adult) && !Object.values(fieldErrors).some(Boolean);
   const messages: AuthMessage[] = [];
   if (error) messages.push({ text: error, tone: 'error' });
-  if (mismatched) messages.push({ text: 'Passwords do not match.', tone: 'error' });
-  if (registration) for (const key of Object.keys(fieldErrors) as (keyof typeof details)[]) {
+  if (passwordsMatch === false) messages.push({ text: 'Passwords do not match.', tone: 'error' });
+  if (needsCode) for (const key of Object.keys(fieldErrors) as (keyof typeof details)[]) {
     if (touched[key] && fieldErrors[key]) messages.push({ text: fieldErrors[key], tone: 'error' });
   }
   if (!messages.length) {
-    if (notice) messages.push({ text: notice, tone: 'success' });
-    else if (registrationReady) messages.push({ text: 'All fields are valid. You’re ready to register.', tone: 'success' });
-    else if (registration && confirmation && passwordReady) messages.push({ text: 'Passwords match.', tone: 'success' });
-    else if (registration && passwordReady) messages.push({ text: 'All password requirements met. Confirm your password below.', tone: 'success' });
+    if (sent && !details.code) messages.push({ text: 'Check your inbox. Eligible addresses receive a code valid for 15 minutes.', tone: 'success' });
+    else if (!needsCode && notice) messages.push({ text: notice, tone: 'success' });
+    else if (passwordsMatch) messages.push({ text: 'Passwords match.', tone: 'success' });
   }
+
   function updateDetail(key: keyof typeof details, value: string) {
-    setDetails(current => ({ ...current, [key]: value }));
+    if (key === 'email') {
+      setSent(false);
+      setTouched(previous => ({ ...previous, code: false }));
+    }
+    setDetails(current => key === 'email' ? { ...current, email: value, code: '' } : { ...current, [key]: value });
     setError('');
   }
+
   function touch(key: keyof typeof details) { setTouched(current => ({ ...current, [key]: true })); }
+
+  async function sendCode() {
+    if (fieldErrors.email || sending || pending) return;
+    setError('');
+    setSent(false);
+    setSending(true);
+    try {
+      await request('/auth/code', { method: 'POST', body: {
+        email: details.email.trim(), purpose: registration ? 'Register' : restoring ? 'Restore' : 'Reset',
+      } });
+      updateDetail('code', '');
+      setTouched(previous => ({ ...previous, code: false }));
+      setSent(true);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSending(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     const { text } = formData(event);
-    if (pending) return;
-    if (registration && !registrationReady) {
-      setTouched({ name: true, username: true, email: true, phone: true });
-      return;
-    }
-    if (!registration && (!text('identifier').trim() || !text('password'))) {
-      setError('Enter your email or username and password.');
+    if (pending || sending || (needsCode && !ready)) return;
+    if (!needsCode && (!text('identifier').trim() || !text('password'))) {
+      setError('Enter your username or email and password.');
       return;
     }
     setError('');
     setPending(true);
     try {
-      if (registration) {
-        const password = text('password');
-        const confirmPassword = text('confirmPassword');
-        if (!validRegistrationPassword(password)) {
-          setError('Use 8–128 characters with a lowercase letter, uppercase letter, number, and symbol.');
-          return;
+      const proof = { email: details.email.trim(), code: details.code.trim() };
+      if (restoring) {
+        await request('/auth/restore', { method: 'POST', body: proof });
+        navigate('/login', 'Account restored. Sign in with your existing password.');
+      } else if (newPassword) {
+        const body = { ...proof, password: passwordValue, confirmPassword: confirmation };
+        if (registration) {
+          await request('/register', { method: 'POST', body: {
+            ...body, name: details.name.trim(), username: details.username, adult: adult ? 'yes' : '',
+          } });
+          navigate('/login', 'Account verified. Sign in to open your workspace.');
+        } else {
+          await request('/auth/reset', { method: 'POST', body });
+          navigate('/login', 'Password updated. Sign in again.');
         }
-        if (password !== confirmPassword) {
-          setError('Passwords do not match.');
-          return;
-        }
-        const phone = internationalPhone(text('phone'), phoneCountry);
-        if (text('phone').trim() && !phone) {
-          setError('Enter a valid phone number for the selected country, without an extension.');
-          phoneInput.current?.focus();
-          return;
-        }
-        onRegistration(await request<RegistrationReceipt>('/register', {
-          method: 'POST',
-          body: { name: text('name').trim(), username: text('username').trim(), email: text('email').trim() || null,
-            phone, password, confirmPassword },
-        }));
       } else {
-        onLogin(await request<Session>('/login', {
-          method: 'POST', body: { identifier: text('identifier').trim(), password: text('password') },
-        }));
+        const replace = text('replace') || undefined;
+        if (devices.length && !replace) {
+          setError('Select a device to sign out.');
+          return;
+        }
+        const result = await request<Session | { devices: Device[] }>('/login', {
+          method: 'POST', body: { identifier: text('identifier').trim(), password: text('password'), replace },
+        });
+        if ('devices' in result) setDevices(result.devices);
+        else onLogin(result);
       }
     } catch (err) {
-      setError(err instanceof ApiError && err.status === 401 && !registration
-        ? 'The login information is incorrect, or the account has not been activated.' : errorText(err));
+      setDevices([]);
+      setError(err instanceof ApiError && err.status === 401
+        ? 'Check your username or email and password.' : errorText(err));
     } finally {
       setPending(false);
     }
   }
 
   return <>
-    <p className="eyebrow">Workspace account</p>
-    <h2>{registration ? 'Create an account' : 'Sign in to AgentShip'}</h2>
+    {!registration && <p className="eyebrow">Workspace account</p>}
+    <h2>{needsCode ? action : 'Sign in to AgentShip'}</h2>
+    {hint && <p className="auth-hint">{hint}</p>}
     <AuthMessages messages={messages} />
     <form className="grid form-stack" noValidate onSubmit={submit}>
-      {registration ? <>
-        <div className="cols">
-          <Field label="Name"><input name="name" required maxLength={100} autoComplete="name" value={details.name}
-            aria-invalid={!!(touched.name && fieldErrors.name)} onBlur={() => touch('name')} onChange={event => updateDetail('name', event.target.value)} /></Field>
-          <Field label="Username"><input name="username" required pattern="[A-Za-z0-9_\-]{1,100}" maxLength={100} autoComplete="username" value={details.username}
-            aria-invalid={!!(touched.username && fieldErrors.username)} onBlur={() => touch('username')} onChange={event => updateDetail('username', event.target.value)} /></Field>
-        </div>
-        <Field label="Email (optional)"><input name="email" type="email" maxLength={254} autoComplete="email" value={details.email}
-          aria-invalid={!!(touched.email && fieldErrors.email)} onBlur={() => touch('email')} onChange={event => {
-            setEmailNativeValid(event.target.validity.valid);
-            updateDetail('email', event.target.value);
-          }} /></Field>
-        <div className="phone-field">
-          <div className="phone-input-row">
-            <PhoneCountryPicker value={phoneCountry} onChange={country => { setPhoneCountry(country); setError(''); }} />
-            <Field label="Phone number (optional)">
-              <input ref={phoneInput} name="phone" type="tel" inputMode="tel" autoComplete="tel-national"
-                aria-describedby="phone-help" aria-invalid={!!(touched.phone && fieldErrors.phone)} value={details.phone}
-                onBlur={() => touch('phone')} onChange={event => updateDetail('phone', event.target.value)} />
-            </Field>
+      {needsCode ? <>
+        <Field label="Email"><input name="email" required type="email" maxLength={254} autoComplete="email"
+          placeholder={registration ? undefined : 'Your verified email'}
+          value={details.email} readOnly={sending} aria-invalid={!!(touched.email && fieldErrors.email)}
+          onBlur={() => touch('email')} onChange={event => updateDetail('email', event.target.value)} /></Field>
+        <div className="email-proof">
+          <Button variant="ghost send-code" disabled={pending || sending || !!fieldErrors.email} onClick={sendCode}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <rect x="2" y="5" width="20" height="14" rx="2" /><path d="m3 6 9 7 9-7" />
+            </svg>
+            {sending ? 'Sending…' : sent ? 'Resend code' : 'Send verification code'}
+          </Button>
+          <div className="code-field">
+            <div className="code-heading">
+              <label htmlFor="verification-code">Verification code</label>
+              <LocalInboxLink />
+            </div>
+            <input id="verification-code" name="code" required autoComplete="one-time-code" placeholder="12 characters" spellCheck={false}
+              autoCapitalize="none" value={details.code} readOnly={sending} aria-invalid={!!(touched.code && fieldErrors.code)}
+              onBlur={() => touch('code')} onChange={event => updateDetail('code', event.target.value)} />
           </div>
-          <small id="phone-help">Choose your country, then enter your local phone number.</small>
         </div>
-      </> : <Field label="Email or username"><input name="identifier" required autoComplete="username" onChange={() => setError('')} /></Field>}
-      <PasswordField label="Password" name="password" required autoComplete={registration ? 'new-password' : 'current-password'}
-          aria-describedby={registration ? 'password-requirements password-limit' : undefined}
+        {registration && <>
+          <Field label="Display name"><input name="name" required autoComplete="name" value={details.name}
+            aria-invalid={!!(touched.name && fieldErrors.name)} onBlur={() => touch('name')} onChange={event => updateDetail('name', event.target.value)} /></Field>
+          <div className="username-field">
+            <Field label="Username"><input name="username" required maxLength={30} autoComplete="username" value={details.username} aria-describedby="username-help"
+              aria-invalid={!!(touched.username && fieldErrors.username)} onBlur={() => touch('username')} onChange={event => updateDetail('username', event.target.value)} /></Field>
+            <small id="username-help">3–30 letters, numbers, underscores or periods.</small>
+          </div>
+          <label className="age-check"><input name="adult" type="checkbox" required checked={adult}
+            onChange={event => setAdult(event.target.checked)} />I am at least 18 years old</label>
+        </>}
+      </> : <Field label="Username or email"><input name="identifier" required autoComplete="username"
+        onChange={() => { setError(''); setDevices([]); }} /></Field>}
+      {!restoring && <PasswordField label="Password" name="password" required autoComplete={newPassword ? 'new-password' : 'current-password'}
+          aria-describedby={newPassword ? 'password-requirements password-limit' : undefined}
           value={passwordValue} onChange={event => {
             setPasswordValue(event.target.value);
+            setDevices([]);
             setError('');
-            if (registration) setConfirmation('');
-          }} />
-      {registration && <div className="password-guidance">
+            if (!event.target.value) setConfirmation('');
+          }} />}
+      {newPassword && <div className="password-guidance">
         <ul id="password-requirements" className="password-checklist" aria-label="Password requirements">
           {checks.map(check => <li key={check.label} className={check.met ? 'met' : ''}>
             <span aria-hidden="true">{check.met ? '✓' : '○'}</span>
@@ -237,90 +289,73 @@ function Credentials({ registration, notice, onRegistration, onLogin, switchRout
         </ul>
         <small id="password-limit">Maximum 128 characters. Spaces do not count as symbols.</small>
       </div>}
-      {registration && <PasswordField label="Confirm password" name="confirmPassword" required autoComplete="new-password" disabled={!passwordReady}
-          aria-invalid={mismatched} value={confirmation} onChange={event => { setConfirmation(event.target.value); setError(''); }} />}
-      <button className="accent auth-submit" disabled={pending || (registration && !registrationReady)}>
-        {pending ? 'Submitting…' : registration ? 'Create account' : 'Sign in'}
+      {newPassword && <PasswordField label="Confirm password" name="confirmPassword" required autoComplete="new-password" disabled={!passwordReady}
+          matches={passwordsMatch} value={confirmation} onChange={event => { setConfirmation(event.target.value); setError(''); }} />}
+      {devices.length > 0 ? <fieldset className="device-choices">
+        <legend>Five devices are active. Select one to sign out.</legend>
+        {devices.map(device => <label key={device.id}>
+          <input type="radio" name="replace" value={device.id} required />
+          <span>{deviceName(device.label)}<small>{new Date(device.lastUsed).toLocaleString()}</small></span>
+        </label>)}
+        <Button onClick={() => setDevices([])} disabled={pending}>Cancel</Button>
+        <button className="accent" disabled={pending}>Sign out selected device and continue</button>
+      </fieldset> : <button className="accent auth-submit" disabled={sending || pending || (needsCode && !ready)}>
+        {pending ? 'Submitting…' : action}
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 12h16m-7-7 7 7-7 7" />
         </svg>
-      </button>
+      </button>}
       <div className="auth-switch">
-        {registration ? 'Already have an account?' : 'New to AgentShip?'}
-        <Button disabled={pending} onClick={switchRoute}>{registration ? 'Back to sign in' : 'Create account'}</Button>
+        {needsCode ? <>
+          {registration && 'Already have an account?'}
+          <Button disabled={pending} onClick={() => navigate('/login')}>{registration ? 'Sign in' : 'Back to sign in'}</Button>
+        </> : <>
+          <Button disabled={pending} onClick={() => navigate('/register')}>Join with invite</Button>
+          <Button disabled={pending} onClick={() => navigate('/reset')}>Forgot password?</Button>
+          <Button disabled={pending} onClick={() => navigate('/restore')}>Restore account</Button>
+        </>}
       </div>
     </form>
   </>;
 }
 
-function Verification({ receipt, onCancel, onComplete }: {
-  receipt: VerificationReceipt;
-  onCancel: () => void;
-  onComplete: () => void;
+export function DeactivateAccount({ csrf, confirmLeave, onSessionEnd }: {
+  csrf: string;
+  confirmLeave: () => boolean;
+  onSessionEnd: (notice?: string) => void;
 }) {
-  const [verified, setVerified] = useState<VerificationChannel[]>([]);
-  const [pending, setPending] = useState<VerificationChannel | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [simulated, setSimulated] = useState<{ channel: VerificationChannel; code: string }[]>([]);
-  const [showInbox, setShowInbox] = useState(false);
-  const expires = new Date(receipt.expiresAt);
-  const expired = expires.getTime() <= Date.now();
 
-  useEffect(() => {
-    const control = new AbortController();
-    request<{ messages: { channel: VerificationChannel; code: string }[] }>(
-      queryPath('/dev/registration-messages', { registrationRef: receipt.registrationRef }), { signal: control.signal })
-      .then(response => { if (!control.signal.aborted) setSimulated(response.messages); })
-      .catch(() => { /* A non-development server has no local inbox. */ });
-    return () => control.abort();
-  }, [receipt.registrationRef]);
-
-  async function verify(event: FormEvent<HTMLFormElement>, channel: VerificationChannel) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     const { text } = formData(event);
-    if (pending || expired) return;
-    if (!text('code').trim()) { setError('Enter the ' + channelLabels[channel].toLowerCase() + ' verification code.'); return; }
-    setPending(channel);
+    if (pending || !confirmLeave()) return;
     setError('');
+    setPending(true);
     try {
-      const response = await request<RegistrationVerification>('/register/verify', {
-        method: 'POST', body: { channel, code: text('code').trim(), registrationRef: receipt.registrationRef },
+      const result = await request<{ restoreUntil: string }>('/account/deactivate', {
+        method: 'POST', csrf, body: { current: text('current') },
       });
-      setVerified(response.verifiedChannels);
-      setSimulated(current => current.filter(message => !response.verifiedChannels.includes(message.channel)));
-      if (response.status === 'active') onComplete();
+      onSessionEnd('Account deactivated. Restore it before ' + new Date(result.restoreUntil).toLocaleString() + '.');
     } catch (err) {
-      setError(errorText(err));
+      if (err instanceof ApiError && err.status === 401) onSessionEnd();
+      else setError(errorText(err));
     } finally {
-      setPending(null);
+      setPending(false);
     }
   }
 
-  return <>
-    <p className="eyebrow">Account activation</p>
-    <h2>Verify contact information</h2>
-    <p className="subtle">You can log in only after your email and mobile phone number have been verified. Valid until {expires.toLocaleString('en-US')}.</p>
-    <AuthMessages messages={expired ? [{ text: 'This registration has expired. Please register again.', tone: 'error' }]
-      : error ? [{ text: error, tone: 'error' }]
-      : verified.length ? [{ text: verified.map(channel => channelLabels[channel]).join(' and ') + ' verified.', tone: 'success' }] : []} />
-    <div className="grid">
-      {receipt.requiredChannels.map(channel => verified.includes(channel)
-        ? <div className="verify-row positive-note" key={channel}>{channelLabels[channel]} verified</div>
-        : <form className="panel grid" noValidate key={channel} onSubmit={event => void verify(event, channel)}>
-            <Field label={channelLabels[channel] + ' verification code'}>
-              <input name="code" required autoComplete="one-time-code" onChange={() => setError('')} />
-            </Field>
-            <button disabled={pending !== null || expired}>{pending === channel ? 'Verifying…' : 'Verify ' + channelLabels[channel]}</button>
-          </form>)}
-      {showInbox && !expired && simulated.length > 0 && <div className="gate" aria-label="Local simulated inbox">
-        <strong>Local simulated inbox</strong>
-        {simulated.map(message => <p key={message.channel}>{channelLabels[message.channel]} <code>{message.code}</code></p>)}
-      </div>}
-      <div className="actions">
-        {simulated.length > 0 && !expired && <Button onClick={() => setShowInbox(value => !value)}>
-          {showInbox ? 'Hide local verification codes' : 'View local verification codes'}
-        </Button>}
-        <Button disabled={pending !== null} onClick={onCancel}>Start registration again</Button>
-      </div>
+  if (!expanded) return <Button variant="ghost deactivate-toggle" onClick={() => setExpanded(true)}>Deactivate account</Button>;
+  return <form className="grid form-stack deactivate-account" onSubmit={submit}>
+    <h3>Deactivate account</h3>
+    <p>All browser sessions will end. You have 30 days to restore access using your verified email.</p>
+    <PasswordField label="Current password" name="current" autoComplete="current-password"
+      required disabled={pending} onChange={() => setError('')} />
+    <AuthMessages messages={error ? [{ text: error, tone: 'error' }] : []} />
+    <div className="row">
+      <Button disabled={pending} onClick={() => { setExpanded(false); setError(''); }}>Cancel</Button>
+      <button className="deactivate-confirm" disabled={pending}>{pending ? 'Deactivating…' : 'Deactivate and sign out'}</button>
     </div>
-  </>;
+  </form>;
 }

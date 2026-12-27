@@ -27,32 +27,66 @@ Press Ctrl+C in its terminal to stop it. PostgreSQL remains running for reuse.
 - PostgreSQL 16 uses a separate cluster under `%LOCALAPPDATA%/AgentShip/postgres-data/`.
 - The database listens only on `127.0.0.1:55432`.
 - Database: `agentship`. Local development role: `agentship_dev`.
-- The generated database password and registration verification key are kept in the ignored `.agentship/` directory.
+- The generated database password is kept in the ignored `.agentship/` directory.
 - Database logs are in `%LOCALAPPDATA%/AgentShip/postgres.log`.
 - Existing PostgreSQL databases on port 5432 are independent of this installation.
 
 The startup script is configured for this machine and requires the installed runtimes above.
-It uses local HTTP. Contact verification is temporarily disabled.
+Local HTTP and Mailpit are for development only. Start Docker Desktop first.
+The launcher starts a separate AgentShip inbox on loopback using `compose.mail.yaml`.
 
 ## Create an account
 
-Open the website, select **Create account**, and enter your registration details.
-Passwords must contain 8–128 characters, including a lowercase letter, an uppercase
-letter, a number, and a symbol. Confirm password becomes available when all requirements
-are met. Email and phone number are optional; supplied values must be valid. Select **Create account**,
-then sign in immediately with your username (or your email if you provided one).
-No email or phone verification step is shown.
+1. Open [Sign in](http://127.0.0.1:4173/login) and choose **Join with invite**.
+2. Use an invited test address such as `alex@agentship.test`. Other local invitations are
+   `maya@agentship.test`, `iris@agentship.test`, `noah@agentship.test`, `owner@agentship.test` and `zwong@agentship.test`.
+   All create ordinary workspaces. Use fictional details only.
+3. Choose **Send verification code**, then **Open local inbox** beside the verification code label.
+   The [local inbox](http://127.0.0.1:4414) opens in a new tab. The local Mailpit launcher enables
+   this link with `AGENTSHIP_LOCAL_INBOX=true`. Leave it disabled for external mail.
+   The newest code is valid for 15 minutes and works once for this email and purpose.
+4. Enter a display name (up to 50 characters), a username (3–30 letters, digits, underscores or periods)
+   and confirm you are at least 18. Choose an uncommon password of 8–128 characters
+   with uppercase and lowercase letters, a number and a symbol. Confirm it, then choose **Create account**.
+5. Sign in with your username or email. **Forgot password?** works for verified email
+   addresses and signs out all sessions when the password changes. Existing accounts
+   retain their identifiers and passwords. Unverified legacy addresses cannot reset a password.
 
-The backend setting `AGENTSHIP_REQUIRE_CONTACT_VERIFICATION` defaults to `false`.
-The local startup script explicitly disables it. Verification code remains available
-for later re-enablement. When enabled, it requires verification of supplied phone numbers and email
-verification only when an email was supplied. Disabling verification does not mark
-contacts as verified and does not activate previously pending registrations.
+### Password and account recovery
 
-Migration V6 makes email nullable, preserves uniqueness for supplied emails, and
-records whether verification is required for each new account. Existing account
-data and verification timestamps are preserved. Registration and personal-project
-creation remain in one transaction. No new datastore or indexes are needed.
+- Choose **Forgot password?** on the sign-in page, enter your verified email, request a code,
+  and choose a new password. Reset signs out every browser and cancels outstanding codes.
+- To deactivate your own account, open **My contact information**, choose **Deactivate account**,
+  and confirm your current password with **Deactivate and sign out**. A verified email is required.
+  Deactivation ends all browser sessions and releases their chat leases. Sign-in shows the restore deadline.
+- Choose **Restore account** on the sign-in page within 30 days (720 hours) of deactivation.
+  Use the same verified email and a fresh restore code, then sign in again. Restoration keeps
+  the existing password, account ID and workspace. A reset during the recovery period changes
+  the password but leaves the account deactivated. Request a new restore code after resetting.
+- Codes expire after 15 minutes and are specific to the email address and action.
+  The restore window is checked again on submission. After it expires, the account remains
+  inactive and data is retained. Administrator-revoked accounts cannot use self-service recovery.
+
+### Invitation and mail settings
+
+Set `AGENTSHIP_INVITES` to a comma-separated list of eligible addresses before starting
+the app. Restart to change the list. Without the local launcher, the default list is empty.
+For external delivery configure `SPRING_MAIL_HOST`, `SPRING_MAIL_PORT`, `AGENTSHIP_MAIL_FROM`
+and the SMTP provider's authentication and TLS settings. Keep secure cookies enabled
+over HTTPS. Never expose Mailpit publicly. Set `AGENTSHIP_PASSWORD_DENYLIST` to an optional
+UTF-8 file of additional denied passwords, one per line.
+
+### Authentication implementation record
+
+Based on Relay revision `14ca36a` and the AgentShip Java and React application.
+
+1. **Complete** — AgentShip owns browser accounts. Invited adults verify email before workspace creation. Worker authentication is unchanged.
+2. **Complete** — Spring verifies passwords using the existing PBKDF2 encoder. PostgreSQL holds session digests and active account bindings.
+3. **Complete** — The server checks eligibility and consumes the code in the same transaction as registration. Migration V10 preserves legacy usernames. V11 separates deactivated and revoked accounts.
+4. **Complete** — Each login issues a fresh 30-day cookie. Server expiry extends with activity at most once per minute. Five active sessions are allowed. Replacement, logout, deactivation and reset revoke sessions and release chat leases. Subsequent requests check the database directly.
+5. **Complete** — Cookies use HttpOnly and SameSite Strict. Origin checks apply to writes and authenticated writes also require a CSRF token. Only the designated local launcher disables Secure.
+6. **Complete** — Public authentication endpoints are rate limited. Code requests have the same success response regardless of eligibility. SMTP errors roll back code issuance. Audit records omit credentials and email addresses.
+7. **Complete** — Run `platform/test/verify_first_batch.py` with Python packages `psycopg` and `aiosmtpd`, a Java 21 executable and PostgreSQL tools. It tests signup, proof expiry and replay, concurrent registration, device replacement, reset, deactivation, restoration, CSRF, restart and logout with a disposable database and SMTP listener. External SMTP needs a deployment-specific delivery check.
 
 Prototype accounts are stored separately and are not migrated into PostgreSQL.
 
@@ -125,8 +159,8 @@ the worker on 4781. Give every concurrent worker a separate state directory.
 
 - TypeScript compilation and Vite production build.
 - Java 21 compilation and executable Spring Boot packaging.
-- All five Flyway migrations applied to PostgreSQL.
-- Registration, dual-channel verification, login, authenticated access, and logout via HTTP.
+- Flyway migrations applied to PostgreSQL.
+- Registration, invited email verification, login, authenticated access, and logout via HTTP.
 - The current English sign-in page loaded in the browser.
 
 Real GitHub and Codex execution require separate acceptance checks with your selected repository and local worker.

@@ -2,54 +2,88 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="agentship.platform.identity.infrastructure.mapper.IdentityMapper">
 
-    <delete id="deleteExpiredIdentifiers">
-        WITH expired AS (
-            SELECT id FROM account
-            WHERE status = 'pending' AND created_at &lt;= statement_timestamp() - interval '24 hours'
-              AND (username_key = #{usernameKey} OR email_login_key = #{emailKey} OR phone = #{phone})
-            ORDER BY id FOR UPDATE
-        )
-        DELETE FROM account a USING expired e
-        WHERE a.id = e.id AND a.status = 'pending'
-          AND a.created_at &lt;= clock_timestamp() - interval '24 hours'
-    </delete>
-
-    <select id="register" resultType="java.time.OffsetDateTime" affectData="true" flushCache="true">
-        INSERT INTO account (id,display_name,username,username_key,email,email_login_key,phone,password_hash,status,verification_required)
-        VALUES (#{accountId},#{name},#{username},#{usernameKey},#{email},#{emailKey},#{phone},#{passwordHash},#{status},#{requireContactVerification}) ON CONFLICT DO NOTHING
-        RETURNING created_at + interval '24 hours'
+    <select id="emailTaken" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM account WHERE email_login_key = #{email})
     </select>
 
-    <insert id="createRegistrationScope">
-        INSERT INTO registration_scope (account_id,reference_digest) VALUES (#{accountId},#{digest})
+    <sql id="recoverable">
+        status = 'deactivated' AND deactivated_at &gt; clock_timestamp() - interval '720 hours'
+    </sql>
+
+    <select id="lockRecoveryAccount" resultType="java.util.UUID">
+        SELECT id FROM account WHERE email_login_key = #{email} AND email_verified_at IS NOT NULL
+            AND ((#{purpose} = 'Reset' AND status = 'active')
+                 OR (#{purpose} IN ('Restore', 'Reset') AND <include refid="recoverable"/>))
+        FOR UPDATE
+    </select>
+
+    <insert id="storeProof">
+        INSERT INTO email_proof (email_key, purpose, code_digest, expires_at)
+        VALUES (#{email}, #{purpose}, #{digest}, statement_timestamp() + interval '15 minutes')
+        ON CONFLICT (email_key, purpose) DO UPDATE
+            SET code_digest = excluded.code_digest, expires_at = excluded.expires_at
     </insert>
 
-    <select id="lockRegistration" resultType="java.util.UUID">
-        SELECT a.id FROM registration_scope r JOIN account a ON a.id = r.account_id
-        WHERE r.reference_digest = #{digest} FOR UPDATE OF a
+    <delete id="consumeProof">
+        DELETE FROM email_proof WHERE email_key = #{email} AND purpose = #{purpose}
+            AND code_digest = #{digest} AND expires_at &gt; clock_timestamp()
+    </delete>
+
+    <insert id="register">
+        INSERT INTO account (id, display_name, username, username_key, email, email_login_key, password_hash,
+                             status, verification_required, email_verified_at, adult_confirmed_at)
+        VALUES (#{accountId}, #{name}, #{username}, #{username}, #{email}, #{email}, #{passwordHash},
+                'active', true, statement_timestamp(), statement_timestamp()) ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="lockDeactivation" resultType="agentship.platform.identity.model.record.DeactivationRecord">
+        SELECT email_login_key, password_hash FROM account
+        WHERE id = #{accountId} AND status = 'active' AND email_verified_at IS NOT NULL
+            AND email_login_key IS NOT NULL AND active_browser_session(#{accountId}, #{sessionId})
+        FOR UPDATE
     </select>
 
-    <select id="verify" resultType="agentship.platform.identity.model.record.RegistrationStateRecord" affectData="true" flushCache="true">
-        UPDATE account SET
-            email_verified_at = CASE WHEN #{channel} = 'email' THEN statement_timestamp() ELSE email_verified_at END,
-            phone_verified_at = CASE WHEN #{channel} = 'phone' THEN statement_timestamp() ELSE phone_verified_at END,
-            status = CASE WHEN (email IS NULL OR #{channel} = 'email' OR email_verified_at IS NOT NULL)
-                           AND (phone IS NULL OR #{channel} = 'phone' OR phone_verified_at IS NOT NULL)
-                          THEN 'active' ELSE 'pending' END
-        WHERE id = #{accountId} AND status = 'pending' AND created_at &gt; clock_timestamp() - interval '24 hours'
-        RETURNING id,status,email_verified_at IS NOT NULL AS email_verified,phone_verified_at IS NOT NULL AS phone_verified,
-            email IS NOT NULL AS email_required,phone IS NOT NULL AS phone_required
+    <select id="deactivateAccount" resultType="java.time.OffsetDateTime" affectData="true" flushCache="true">
+        UPDATE account SET status = 'deactivated', deactivated_at = clock_timestamp()
+        WHERE id = #{accountId} AND status = 'active' AND active_browser_session(#{accountId}, #{sessionId})
+        RETURNING deactivated_at + interval '720 hours'
     </select>
+
+    <update id="restoreAccount">
+        UPDATE account SET status = 'active', deactivated_at = NULL
+        WHERE id = #{accountId} AND email_verified_at IS NOT NULL AND <include refid="recoverable"/>
+    </update>
+
+    <delete id="clearProofs">
+        DELETE FROM email_proof WHERE email_key = #{email}
+    </delete>
+
+    <update id="changePassword">
+        UPDATE account SET password_hash = #{hash} WHERE id = #{accountId}
+    </update>
 
     <select id="credentials" resultType="agentship.platform.identity.model.record.LoginCredentialRecord">
-        SELECT id,display_name,username,password_hash FROM account
-        WHERE status = 'active' AND CASE WHEN #{emailLogin} THEN email_login_key = #{loginKey} ELSE username_key = #{loginKey} END
+        SELECT id, display_name, username, password_hash, status = 'deactivated' AS deactivated FROM account
+        WHERE (status = 'active' OR (<include refid="recoverable"/>)) AND CASE WHEN #{emailLogin} THEN email_login_key = #{loginKey} ELSE username_key = #{loginKey} END
+        FOR UPDATE
+    </select>
+
+    <select id="activeDevices" resultType="agentship.platform.identity.model.record.SessionDeviceRecord">
+        SELECT id, device_label AS label, last_used FROM account_session
+        WHERE account_id = #{accountId} AND revoked_at IS NULL AND expires_at &gt; clock_timestamp()
+        ORDER BY last_used DESC, id
     </select>
 
     <insert id="createSession">
-        INSERT INTO account_session (id,account_id,token_digest,expires_at)
-        VALUES (#{sessionId},#{accountId},#{digest},statement_timestamp()+interval '12 hours')
+        INSERT INTO account_session (id,account_id,token_digest,device_label,expires_at)
+        VALUES (#{sessionId},#{accountId},#{digest},#{label},statement_timestamp()+interval '30 days')
     </insert>
+
+    <update id="touchSession">
+        UPDATE account_session SET last_used = statement_timestamp(), expires_at = statement_timestamp() + interval '30 days'
+        WHERE id = #{sessionId} AND revoked_at IS NULL AND expires_at &gt; statement_timestamp()
+            AND last_used &lt; statement_timestamp() - interval '1 minute'
+    </update>
 
     <select id="authenticate" resultType="agentship.platform.identity.model.record.BrowserSessionRecord">
         SELECT a.id AS account_id,s.id AS session_id,a.display_name,a.username FROM account_session s JOIN account a ON a.id=s.account_id
@@ -58,12 +92,12 @@
     </select>
 
     <select id="contact" resultType="agentship.platform.identity.model.record.ContactRecord">
-        SELECT email,phone FROM account WHERE id=#{accountId} AND active_browser_session(#{accountId},#{sessionId})
+        SELECT email, phone, email_verified_at IS NOT NULL AS email_verified FROM account WHERE id=#{accountId} AND active_browser_session(#{accountId},#{sessionId})
     </select>
 
     <update id="revokeSession">
         UPDATE account_session SET revoked_at=statement_timestamp()
-        WHERE id=#{sessionId} AND account_id=#{accountId} AND revoked_at IS NULL
+        WHERE id=#{sessionId} AND account_id=#{accountId} AND revoked_at IS NULL AND expires_at &gt; clock_timestamp()
     </update>
 
     <update id="releaseLeases">
@@ -81,12 +115,9 @@
           AND a.created_at &lt;= clock_timestamp()-interval '24 hours'
     </delete>
 
-    <select id="state" resultType="agentship.platform.identity.model.record.RegistrationStateRecord">
-        SELECT a.id,a.status,a.email_verified_at IS NOT NULL AS email_verified,a.phone_verified_at IS NOT NULL AS phone_verified,a.email IS NOT NULL AS email_required,a.phone IS NOT NULL AS phone_required
-        FROM registration_scope r JOIN account a ON a.id=r.account_id
-        WHERE r.reference_digest=#{digest} AND a.status IN ('pending','active')
-          AND a.created_at &gt; clock_timestamp()-interval '24 hours'
-    </select>
+    <delete id="cleanProofs">
+        DELETE FROM email_proof WHERE expires_at &lt;= statement_timestamp()
+    </delete>
 
     <insert id="createProject">
         INSERT INTO project (id,name) VALUES (#{projectId},#{name})

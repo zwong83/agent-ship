@@ -21,20 +21,27 @@ React + TypeScript 工作台由 Java 21 Spring Boot 同源提供。平台通过 
 mvn -f platform/pom.xml clean package
 ```
 
-准备一个空的本机开发数据库。数据库角色需要能创建模式和表。以下命令使用回环 HTTP 和本地模拟验证码，按本机数据库设置连接参数。
+For a local test inbox, start Docker and run the following with a fresh PostgreSQL database.
+The database role needs permission to create schemas and tables.
 
 ```sh
+docker compose -f compose.mail.yaml up -d
 AGENTSHIP_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/agentship \
 AGENTSHIP_DB_USER=agentship_dev \
-AGENTSHIP_LOCAL_VERIFICATION=true \
+AGENTSHIP_INVITES=alex@agentship.test \
+AGENTSHIP_MAIL_FROM=noreply@agentship.test \
+SPRING_MAIL_HOST=127.0.0.1 SPRING_MAIL_PORT=4415 \
+AGENTSHIP_LOCAL_INBOX=true \
 AGENTSHIP_SECURE_COOKIE=false \
-AGENTSHIP_VERIFICATION_KEY="$(openssl rand -base64 32 | tr '+/' '-_')" \
 java -jar platform/target/agentship-platform-0.1.0-SNAPSHOT.jar
 ```
 
-数据库要求密码时，通过本次 Java 进程的 `AGENTSHIP_DB_PASSWORD` 传入。打开 [AgentShip 工作台](http://127.0.0.1:4173)，注册后从验证页面的「本地模拟收件箱」取两组验证码。需要保留待验证注册时，重启沿用相同的本机验证密钥。
+Supply `AGENTSHIP_DB_PASSWORD` through the environment if required. Choose
+[Join with invite](http://127.0.0.1:4173/register) and request a code for the invited test address.
+Read it in the [local inbox](http://127.0.0.1:4414). See [local development](LOCAL-DEVELOPMENT.md)
+for Windows setup and invitation settings.
 
-`platform/test/verify_first_batch.py` 可创建隔离的回环 PostgreSQL、运行接口验收并重启平台验证数据。脚本需要 PostgreSQL 工具、Python `psycopg` 和 Java 21，可用 `--help` 查看路径参数。加 `--browser` 可通过 Playwright CLI 和 Chrome 验证打包后的工作台。
+`platform/test/verify_first_batch.py` 可创建隔离的回环 PostgreSQL、运行接口验收并重启平台验证数据。脚本需要 PostgreSQL 工具、Python `psycopg`, `aiosmtpd` 和 Java 21，可用 `--help` 查看路径参数。加 `--browser` 可通过 Playwright CLI 和 Chrome 验证打包后的工作台。
 
 `platform/test/verify_flow_config.py` 覆盖阶段与依赖校验、多 Agent 顺序、检查路线、不可变版本、撤权和重启读取。两组脚本均使用合成账号与隔离库。
 

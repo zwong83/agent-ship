@@ -28,6 +28,16 @@ function workspaceRoute(path: string): WorkspaceRoute | null {
     creating: match[2] === 'new' };
 }
 
+function authRoute(path: string) {
+  switch (path) {
+    case '/login': return 'login';
+    case '/register': return 'register';
+    case '/reset': return 'reset';
+    case '/restore': return 'restore';
+    default: return null;
+  }
+}
+
 function App() {
   const [path, setPath] = useState(window.location.pathname);
   const [session, setSession] = useState<Session | null>(null);
@@ -72,12 +82,14 @@ function App() {
   useEffect(() => {
     if (!session) return;
     if (session.user && !workspaceRoute(path)) navigate('/dashboard', true);
-    else if (!session.user && path !== '/login' && path !== '/register') {
+    else if (!session.user && !authRoute(path)) {
       navigate('/login', true);
     }
   }, [navigate, path, session]);
 
-  const endSession = useCallback(() => {
+  const [sessionNotice, setSessionNotice] = useState('');
+  const endSession = useCallback((message = '') => {
+    setSessionNotice(message);
     setSession({ user: null, csrfToken: null });
     navigate('/login', true);
   }, [navigate]);
@@ -97,7 +109,7 @@ function App() {
   </main>;
 
   if (!session.user || !session.csrfToken) {
-    return <Auth route={path === '/register' ? 'register' : 'login'} navigate={navigate} onLogin={login} />;
+    return <Auth initialNotice={sessionNotice} route={authRoute(path) ?? 'login'} navigate={navigate} onLogin={login} />;
   }
 
   return <Workspace key={session.user.id} route={workspaceRoute(path) ?? { kind: 'dashboard' }}

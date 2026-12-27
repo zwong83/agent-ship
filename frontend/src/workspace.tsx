@@ -6,6 +6,7 @@ import { ApiError, configPath, errorText, queryPath, request, type ConfigData, t
   type ConfigSummary, type ObjectKind, type Page, type Project, type SelfContact, type Session } from './api';
 import { Button, Field, Heading, formData } from './ui';
 import { Brand, ConfigIcon, MissionGraphic } from './brand';
+import { DeactivateAccount } from './auth';
 import { WorkflowEditor } from './workflow-editor';
 import { useCommand } from './use-command';
 import { RunStartPage } from './run-start';
@@ -28,7 +29,7 @@ type WorkspaceProps = {
   session: Session & { user: NonNullable<Session['user']>; csrfToken: string };
   route: WorkspaceRoute;
   navigate: (path: string) => void;
-  onSessionEnd: () => void;
+  onSessionEnd: (notice?: string) => void;
   registerPopGuard: (guard: (() => boolean) | null) => void;
 };
 
@@ -88,7 +89,7 @@ export function Workspace({ session, route, navigate, onSessionEnd, registerPopG
       {route.kind !== 'dashboard' && <div className="topbar"><span>workbench <span className="crumb-divider">/</span> <strong>{routeLabel}</strong></span>
         <div className="topbar-controls"><span className="session-badge"><span className="signal-dot" /> Logged in</span></div></div>}
       <div className="main-content">
-      {contactOpen && <ContactCard close={() => setContactOpen(false)} onUnauthorized={onSessionEnd} />}
+      {contactOpen && <ContactCard close={() => setContactOpen(false)} csrf={session.csrfToken} confirmLeave={confirmLeave} onSessionEnd={onSessionEnd} />}
       {route.kind === 'requirements' ? <RequirementHub csrf={session.csrfToken} initialId={route.id} creating={route.creating} navigate={navigateSafely} onUnauthorized={onSessionEnd} onDirtyChange={onFlowDirtyChange} /> : route.kind === 'dashboard' ? <Suspense fallback={<p role="status">Loading mission control…</p>}><Dashboard navigate={navigateSafely} onUnauthorized={onSessionEnd} /></Suspense> : route.kind === 'repair' ? <RunRepairControls key={route.id} runId={route.id} csrf={session.csrfToken} navigate={navigateSafely} onUnauthorized={onSessionEnd} />
         : route.kind === 'devices' ? <DevicesPage csrf={session.csrfToken} onUnauthorized={onSessionEnd} /> : route.kind === 'runs' ?
         route.creating ? <RunStartPage csrf={session.csrfToken} navigate={navigate} onUnauthorized={onSessionEnd} onDirtyChange={onFlowDirtyChange} /> :
@@ -100,18 +101,23 @@ export function Workspace({ session, route, navigate, onSessionEnd, registerPopG
   </div>;
 }
 
-function ContactCard({ close, onUnauthorized }: { close: () => void; onUnauthorized: () => void }) {
+function ContactCard({ close, csrf, confirmLeave, onSessionEnd }: {
+  close: () => void;
+  csrf: string;
+  confirmLeave: () => boolean;
+  onSessionEnd: WorkspaceProps['onSessionEnd'];
+}) {
   const [state, setState] = useState<{ value?: SelfContact; error?: string }>({});
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const control = new AbortController();
     request<SelfContact>('/me/contact', { signal: control.signal }).then(value => setState({ value })).catch(err => {
       if (control.signal.aborted) return;
-      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+      if (err instanceof ApiError && err.status === 401) onSessionEnd();
       else setState({ error: errorText(err) });
     });
     return () => control.abort();
-  }, [onUnauthorized, revision]);
+  }, [onSessionEnd, revision]);
 
   return <section className="panel contact-panel" aria-labelledby="contact-title">
     <div className="row between"><h2 id="contact-title">My contact information</h2><Button onClick={close}>Close</Button></div>
@@ -122,6 +128,7 @@ function ContactCard({ close, onUnauthorized }: { close: () => void; onUnauthori
       <p role="alert" className="inline-error">{state.error}</p>
       <Button onClick={() => { setState({}); setRevision(n => n + 1); }}>Retry</Button>
     </div> : <p role="status">Loading…</p>}
+    {state.value?.emailVerified && <DeactivateAccount csrf={csrf} confirmLeave={confirmLeave} onSessionEnd={onSessionEnd} />}
   </section>;
 }
 
