@@ -111,7 +111,7 @@ final class ArchiveWorker implements AutoCloseable {
         String name = job.data().path("repositoryName").asText();
         var repository = provider.findRepository(name, uuid(job.data().path("requirementId").asText()), false);
         if (repository == null || !repository.repositoryId().equals(job.data().path("repositoryId").asText())) throw new IOException("Archive repository mismatch");
-        if (provider instanceof LocalGitProvider local && "demo".equals(job.data().path("mode").asText())) return local.path(name).toString();
+        if (provider instanceof LocalGitProvider local && local.mode().equals(job.data().path("mode").asText())) return local.path(name).toString();
         if (provider instanceof GitHubProvider github && "codex".equals(job.data().path("mode").asText())) return github.fetchUrl(name);
         throw new IOException("Archive provider mismatch");
     }
@@ -184,12 +184,11 @@ final class ArchiveWorker implements AutoCloseable {
 
     private byte[] git(Job job, Path directory, int seconds, String remote, String... args) throws Exception {
         if (!job.deadline().isAfter(Instant.now()) || Thread.currentThread().isInterrupted()) throw new IOException("Archive lease expired");
-        List<String> command = new ArrayList<>(List.of("git", "-C", directory.toString(), "-c", "core.hooksPath=/dev/null", "-c",
+        List<String> command = new ArrayList<>(List.of("git", "-c", "core.longpaths=true", "-C", directory.toString(), "-c", "core.hooksPath=/dev/null", "-c",
                 "commit.gpgSign=false", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "protocol.ext.allow=never"));
         command.addAll(List.of(args));
-        ProcessBuilder builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+        ProcessBuilder builder = WorkerProcesses.isolated(new ProcessBuilder(command)).redirectError(ProcessBuilder.Redirect.DISCARD);
         var env = builder.environment();
-        env.keySet().removeIf(key -> key.startsWith("GIT_") || key.equals("SSH_AUTH_SOCK"));
         env.put("GIT_CONFIG_GLOBAL", "/dev/null"); env.put("GIT_CONFIG_SYSTEM", "/dev/null"); env.put("GIT_CONFIG_NOSYSTEM", "1");
         env.put("GIT_TERMINAL_PROMPT", "0"); env.put("GIT_NO_REPLACE_OBJECTS", "1");
         env.put("GIT_CEILING_DIRECTORIES", directory.toAbsolutePath().getParent().toString());
@@ -197,7 +196,7 @@ final class ArchiveWorker implements AutoCloseable {
         env.put("GIT_AUTHOR_EMAIL", "agentship@example.invalid"); env.put("GIT_COMMITTER_EMAIL", "agentship@example.invalid");
         String date = job.approved().getEpochSecond() + " +0000";
         env.put("GIT_AUTHOR_DATE", date); env.put("GIT_COMMITTER_DATE", date);
-        String token = env.remove("AGENTSHIP_GITHUB_TOKEN");
+        String token = System.getenv("AGENTSHIP_GITHUB_TOKEN");
         if (token != null && remote != null && remote.startsWith("https://github.com/")) {
             env.put("GIT_CONFIG_COUNT", "1"); env.put("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader");
             env.put("GIT_CONFIG_VALUE_0", "Authorization: Basic " + Base64.getEncoder().encodeToString(("x-access-token:" + token).getBytes(StandardCharsets.UTF_8)));

@@ -44,7 +44,11 @@ public class WorkerJobService {
         int slots=(int)RequestFields.number(body,"availableSlots",0,4);
         if(body.has("acceptsAgentJobs") && !body.path("acceptsAgentJobs").isBoolean()) throw ApiProblem.invalid();
         boolean acceptsAgents=body.path("acceptsAgentJobs").asBoolean();
-        boolean available=!device.mode().equals("codex") || status.equals("available");
+        boolean available=device.mode().equals("demo") || status.equals("available");
+        // A pre-upgrade GitHub worker could otherwise create a public repository for a private plan.
+        if (device.mode().equals("codex") && !body.path("privateRepositoryCreation").booleanValue()) {
+            throw RequestFields.conflict("PROTOCOL_MISMATCH","Update the worker before starting private GitHub repositories.");
+        }
         JsonNode active=body.get("active");
         if(active==null || !active.isArray() || active.size()>32) throw ApiProblem.invalid();
         Map<UUID,JsonNode> renewals=new LinkedHashMap<>();

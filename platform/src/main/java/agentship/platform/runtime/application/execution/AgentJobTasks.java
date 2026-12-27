@@ -21,7 +21,8 @@ import org.springframework.stereotype.Component;
 @Component
 class AgentJobTasks {
     private static final Set<String> REPORTED_FAILURES = Set.of("AGENT_EXECUTION_FAILED", "AGENT_RESUME_REQUIRED",
-            "AGENT_ARTIFACT_CONFLICT", "AGENT_ARTIFACT_REQUIRED");
+            "AGENT_ARTIFACT_CONFLICT", "AGENT_ARTIFACT_REQUIRED", "AGENT_WORKSPACE_FAILED",
+            "AGENT_PATH_TOO_LONG", "CODEX_START_FAILED");
     private final AgentTaskStore store;
     private final WorkerTaskStore tasks;
     private final ObjectMapper mapper;

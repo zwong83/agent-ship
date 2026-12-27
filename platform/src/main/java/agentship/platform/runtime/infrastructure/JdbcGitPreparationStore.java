@@ -25,10 +25,10 @@ class JdbcGitPreparationStore implements GitPreparationStore {
     public Operation ensure(UUID requirement, UUID run, String mode, GitPlan.Operation planned) {
         var args = new MapSqlParameterSource("id", UUID.randomUUID()).addValue("key", planned.operationKey())
                 .addValue("requirement", requirement).addValue("run", run).addValue("mode", mode)
-                .addValue("effect", planned.effect()).addValue("target", planned.targetId());
+                .addValue("provider", GitPlan.provider(mode)).addValue("effect", planned.effect()).addValue("target", planned.targetId());
         jdbc.update("""
                 INSERT INTO external_operation(id,operation_key,requirement_id,run_id,provider,mode,effect,target_key,state)
-                VALUES(:id,:key,:requirement,:run,'github',:mode,:effect,:target,'intended') ON CONFLICT DO NOTHING
+                VALUES(:id,:key,:requirement,:run,:provider,:mode,:effect,:target,'intended') ON CONFLICT DO NOTHING
                 """, args);
         return jdbc.queryForObject("SELECT * FROM external_operation WHERE operation_key=:key FOR UPDATE",
                 args, (rs, row) -> new Operation(rs.getObject("id", UUID.class), rs.getString("operation_key"),

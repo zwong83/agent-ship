@@ -1,6 +1,7 @@
 .agentship/
 .DS_Store
 frontend/node_modules/
+scripts/agentship_delivery/node_modules/
 frontend/dist/
 platform/target/
 __pycache__/

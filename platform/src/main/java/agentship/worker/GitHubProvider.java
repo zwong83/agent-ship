@@ -32,7 +32,7 @@ final class GitHubProvider implements GitProvider {
         JsonNode found=request("GET","/repos/"+name,null,false);
         if(found==null)return null;
         if(!name.equalsIgnoreCase(found.path("full_name").asText()) || found.path("id").asText().isBlank()) throw new Failure("REPOSITORY_CONFLICT",false);
-        if(requireMarker && (!found.path("description").asText().equals(marker(requirementId)) || found.path("private").asBoolean(true)))
+        if(requireMarker && (!found.path("description").asText().equals(marker(requirementId)) || !found.path("private").booleanValue()))
             throw new Failure("REPOSITORY_CONFLICT",false);
         String branch=found.path("default_branch").asText(); LocalGitProvider.validateBranch(branch);
         return new Repository("github",found.path("id").asText(),found.path("full_name").asText(),branch);
@@ -49,7 +49,7 @@ final class GitHubProvider implements GitProvider {
             path="/orgs/"+parts[0]+"/repos";
         }
         guard.check();
-        request("POST",path,Map.of("name",parts[1],"description",marker(requirementId),"private",false,"auto_init",true),true);
+        request("POST",path,Map.of("name",parts[1],"description",marker(requirementId),"private",true,"auto_init",true),true);
     }
     public String reference(Repository repository,String branch) throws Exception {
         LocalGitProvider.validateBranch(branch);

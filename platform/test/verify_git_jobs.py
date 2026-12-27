@@ -61,7 +61,7 @@ def main():
 
 
 def poll(origin,data,slots=1,active=None):
-    return call(origin,data['token'],'/api/worker/poll',{'protocolVersion':'1','availableSlots':slots,'active':active or [],'codexStatus':'not_required' if data['mode']=='demo' else 'available'})
+    return call(origin,data['token'],'/api/worker/poll',{'protocolVersion':'1','availableSlots':slots,'privateRepositoryCreation':True,'active':active or [],'codexStatus':'not_required' if data['mode']=='demo' else 'available'})
 
 
 class Driver:
@@ -80,6 +80,8 @@ class Driver:
         repo={'provider':'demo' if self.data['mode']=='demo' else 'github',
               'repositoryId':'demo-'+self.data['requirement'] if self.data['mode']=='demo' else str(int(self.data['requirement'].replace('-','')[:12],16)),
               'displayName':self.job['input']['gitPlan']['repositoryName'],'defaultBranch':'main'}
+        if self.data['mode']=='local':
+            repo.update(provider='local',repositoryId='local:'+repo['displayName'])
         evidence={'operationKey':operation['operationKey'],'kind':'repository' if operation['effect']=='create_repository' else 'branch',
                   'outcome':outcome,'observedAt':datetime.now(timezone.utc).isoformat(),'targetId':operation['targetId']}
         if outcome=='confirmed_success':

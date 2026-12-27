@@ -9,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -32,7 +31,7 @@ final class GitWorker implements AutoCloseable {
 
     GitWorker(Path state,GitProvider provider,PlatformApi api) throws IOException {
         directory=state.resolve("git-jobs");this.provider=provider;this.api=api;
-        Files.createDirectories(directory,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        WorkerFiles.directory(directory);
         if(Files.isSymbolicLink(directory))throw new IOException("Invalid journal directory");
     }
     synchronized int availableSlots(){return active==null&&!halted?1:0;}
@@ -248,7 +247,7 @@ final class GitWorker implements AutoCloseable {
             data.remove("outbox");save();
         }
         void save()throws Exception {
-            Path temporary=Files.createTempFile(directory,"journal-",".tmp",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            Path temporary=WorkerFiles.temporary(directory, "journal-");
             try {
                 Files.write(temporary,JSON.writeValueAsBytes(data));
                 try(FileChannel channel=FileChannel.open(temporary,StandardOpenOption.WRITE)){channel.force(true);}

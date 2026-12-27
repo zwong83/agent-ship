@@ -3,6 +3,7 @@ package agentship.platform.runtime.application.launch;
 import agentship.platform.device.api.RunDevices;
 import agentship.platform.identity.api.BrowserSessions;
 import agentship.platform.runtime.api.RunDetailsQuery;
+import agentship.platform.runtime.domain.GitPlan;
 import agentship.platform.runtime.application.port.GitStartGrants;
 import agentship.platform.runtime.application.query.RunReadModel;
 import agentship.platform.web.Actor;
@@ -65,19 +66,22 @@ public class RunService implements RunDetailsQuery {
         if (((Number)requirement.get("version")).longValue()!=command.requirementVersion()) stale();
         lockWorkflow(actor,command);
         recheckAgents(actor,command);
-        validateRequirement(requirement,command);
         session(actor);
         var binding=devices.consumeProof(actor,command.deviceProof(),origin);
+        validateRequirement(requirement,command,binding);
         UUID run=UUID.randomUUID();
+        RepositoryIntent repository = requirement.get("repository_id")==null
+                ? repositoryIntent(command, binding, run) : new RepositoryIntent(null,null);
         var args=new MapSqlParameterSource(requirement).addValue("id",run).addValue("actor",actor.id())
                 .addValue("requirement",command.requirementId()).addValue("requirementVersion",command.requirementVersion())
                 .addValue("workflow",command.workflowId()).addValue("workflowVersion",command.workflowVersion())
                 .addValue("device",binding.id()).addValue("mode",binding.mode()).addValue("type",command.workType())
-                .addValue("namespace",command.githubNamespace()).addValue("task",UUID.randomUUID()).addValue("attempt",UUID.randomUUID());
+                .addValue("namespace",repository.namespace()).addValue("repositoryKey",repository.key())
+                .addValue("task",UUID.randomUUID()).addValue("attempt",UUID.randomUUID());
         jdbc.update("""
                 INSERT INTO run(id,project_id,requirement_id,workflow_id,workflow_version,initiator_id,device_id,mode,
-                    work_type,github_namespace,state,current_revision,state_version,repository_id,reason_code)
-                VALUES(:id,:project_id,:requirement,:workflow,:workflowVersion,:actor,:device,:mode,:type,:namespace,
+                    work_type,github_namespace,repository_operation_key,state,current_revision,state_version,repository_id,reason_code)
+                VALUES(:id,:project_id,:requirement,:workflow,:workflowVersion,:actor,:device,:mode,:type,:namespace,:repositoryKey,
                     'queued',1,1,:repository_id,'GIT_PREPARATION_PENDING')
                 """,args);
         jdbc.update("""
@@ -178,12 +182,56 @@ public class RunService implements RunDetailsQuery {
         }
     }
 
-    private void validateRequirement(Map<String,Object> requirement,RunStart command) {
-        boolean linked=requirement.get("repository_id")!=null;
-        if(!linked && (!command.workType().equals("feature") || command.githubNamespace()==null)) {
-            throw new ApiProblem(400,"INVALID_REQUEST","New requirements are fixed as new features and need to fill in the GitHub user name or organization name");
+    private record RepositoryIntent(String key, String namespace) {}
+
+    // The requirement lock serializes launch with both competing starts and Git receipts.
+    // An uncertain write must retain its original key for read-only reconciliation.
+    private RepositoryIntent repositoryIntent(RunStart command, RunDevices.DeviceBinding binding, UUID run) {
+        UUID requirement = command.requirementId();
+        String key = GitPlan.repositoryKey(binding.mode(), requirement, binding.id());
+        var previous = jdbc.queryForList("""
+                SELECT r.repository_operation_key,r.github_namespace,o.state FROM run r
+                LEFT JOIN external_operation o ON o.operation_key=r.repository_operation_key
+                LEFT JOIN role_task t ON t.id=o.last_authorized_task_id
+                WHERE r.requirement_id=:requirement AND r.mode=:mode AND r.repository_operation_key IS NOT NULL
+                  AND (r.mode='codex' OR (r.device_id=:device AND (t.id IS NULL OR t.device_id=:device)))
+                ORDER BY r.created_at DESC,r.id DESC LIMIT 1
+                """,Map.of("requirement",requirement,"mode",binding.mode(),"device",binding.id()));
+        String namespace = command.githubNamespace();
+        if (!previous.isEmpty()) {
+            var last = previous.getFirst();
+            key = "failed".equals(last.get("state")) ? key + ":retry:" + run : (String)last.get("repository_operation_key");
+            // Legacy demo runs used the entered namespace as part of the local repository name.
+            if ("demo".equals(binding.mode()) && namespace==null) namespace=(String)last.get("github_namespace");
         }
-        if(linked && command.githubNamespace()!=null) throw new ApiProblem(400,"INVALID_REQUEST","Requirements for existing warehouses will inherit the associated warehouse, please remove the GitHub namespace");
+        if ("demo".equals(binding.mode()) && namespace==null) namespace="demo";
+        return new RepositoryIntent(key,namespace);
+    }
+
+    private void validateRequirement(Map<String,Object> requirement,RunStart command,RunDevices.DeviceBinding binding) {
+        boolean linked=requirement.get("repository_id")!=null;
+        if(!linked && !command.workType().equals("feature")) {
+            throw new ApiProblem(400,"INVALID_REQUEST","Choose Feature for a requirement without a repository.");
+        }
+        if (!linked && binding.mode().equals("codex") && command.githubNamespace()==null) {
+            throw new ApiProblem(400,"INVALID_REQUEST","Enter the GitHub user or organization for the private repository.");
+        }
+        if (binding.mode().equals("local")) {
+            if (linked || command.githubNamespace()!=null) {
+                throw new ApiProblem(400,"INVALID_REQUEST","Local Git requires a separate unlinked requirement without a GitHub namespace.");
+            }
+            Boolean otherDevice=jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM run r WHERE r.requirement_id=:requirement
+                        AND r.mode='local' AND r.device_id<>:device
+                        AND (r.base_commit IS NOT NULL OR r.state IN ('queued','preparing')
+                            OR r.reason_code='GIT_OUTCOME_UNKNOWN'))
+                    """,Map.of("requirement",command.requirementId(),"device",binding.id()),Boolean.class);
+            if (Boolean.TRUE.equals(otherDevice)) {
+                throw new ApiProblem(409,"LOCAL_REPOSITORY_DEVICE_REQUIRED",
+                        "Reconnect the worker that owns this local repository with its original state directory, or create a separate requirement.");
+            }
+        }
+        if(linked && command.githubNamespace()!=null) throw new ApiProblem(400,"INVALID_REQUEST","This requirement already links to a repository. Remove the GitHub namespace.");
         String description=(String)requirement.get("description");
         if(description==null || description.isBlank()) {
             Boolean deferred=jdbc.queryForObject("""

@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -52,10 +51,7 @@ final class AgentWorkspace {
     }
 
     static Path directory(Path parent, String name) throws IOException {
-        Path child = parent.resolve(name);
-        Files.createDirectories(child, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        if (!Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid workspace");
-        return child;
+        return WorkerFiles.directory(parent.resolve(name));
     }
 
     Path path() { return directory; }
@@ -113,8 +109,9 @@ final class AgentWorkspace {
             if (!Files.isDirectory(directory.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid workspace metadata");
         } else {
             git(directory, "init", "--template=");
+            if (java.io.File.separatorChar == '\\') git(directory, "config", "--local", "core.longpaths", "true");
         }
-        if (provider instanceof LocalGitProvider local && repo.path("provider").asText().equals("demo")) {
+        if (provider instanceof LocalGitProvider local && repo.path("provider").asText().equals(local.mode())) {
             Path source = local.path(name);
             if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Repository unavailable");
             git(directory, "fetch", "--no-tags", source.toString(), base);
@@ -288,18 +285,17 @@ final class AgentWorkspace {
 
     private byte[] git(Path repository, String... arguments) throws Exception {
         GitResult result = runGit(repository, arguments);
-        if (result.exitCode() != 0) throw new IOException("Git workspace operation failed");
+        if (result.exitCode() != 0) throw new GitFailure();
         return result.output();
     }
 
     private GitResult runGit(Path repository, String... arguments) throws Exception {
         guard.check();
-        List<String> command = new ArrayList<>(List.of("git", "-C", repository.toString(), "-c", "core.hooksPath=/dev/null",
+        List<String> command = new ArrayList<>(List.of("git", "-c", "core.longpaths=true", "-C", repository.toString(), "-c", "core.hooksPath=/dev/null",
                 "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "http.followRedirects=false", "-c", "credential.helper="));
         command.addAll(List.of(arguments));
-        ProcessBuilder builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+        ProcessBuilder builder = WorkerProcesses.isolated(new ProcessBuilder(command));
         Map<String,String> env = builder.environment();
-        env.keySet().removeIf(key -> key.startsWith("GIT_"));
         env.put("GIT_CONFIG_GLOBAL", "/dev/null");
         env.put("GIT_CONFIG_NOSYSTEM", "1");
         env.put("GIT_ATTR_NOSYSTEM", "1");
@@ -308,7 +304,7 @@ final class AgentWorkspace {
         env.put("GIT_COMMITTER_NAME", "AgentShip");
         env.put("GIT_AUTHOR_EMAIL", "agentship@example.invalid");
         env.put("GIT_COMMITTER_EMAIL", "agentship@example.invalid");
-        String token = env.remove("AGENTSHIP_GITHUB_TOKEN");
+        String token = System.getenv("AGENTSHIP_GITHUB_TOKEN");
         // Only the fetch subprocess receives credentials. The repository config remains credential-free.
         if (token != null && List.of(arguments).stream().anyMatch(a -> a.startsWith("https://github.com/"))) {
             env.put("GIT_CONFIG_COUNT", "1");
@@ -318,7 +314,17 @@ final class AgentWorkspace {
         }
         Process process = builder.start();
         FutureTask<byte[]> read = new FutureTask<>(() -> process.getInputStream().readNBytes(MAX_ARTIFACT + 1));
+        // Classify bounded diagnostics in memory. Never persist raw Git output or local paths.
+        FutureTask<Boolean> overflow = new FutureTask<>(() -> {
+            try (var stream = process.getErrorStream()) {
+                String reason = new String(stream.readNBytes(4096), StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+                stream.transferTo(java.io.OutputStream.nullOutputStream());
+                return reason.contains("filename too long") || reason.contains("file name too long")
+                        || reason.contains("path too long") || reason.contains("'$git_dir' too big");
+            }
+        });
         Thread.startVirtualThread(read);
+        Thread.startVirtualThread(overflow);
         try {
             process.getOutputStream().close();
             long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
@@ -329,6 +335,7 @@ final class AgentWorkspace {
             }
             byte[] output = read.get(2, TimeUnit.SECONDS);
             if (output.length > MAX_ARTIFACT) throw new IOException("Git workspace output exceeds limit");
+            if (process.exitValue() != 0 && overflow.get(2, TimeUnit.SECONDS)) throw new GitPathTooLong();
             return new GitResult(process.exitValue(), output);
         } catch (ExecutionException unreadable) {
             throw new IOException("Git workspace output unavailable");
@@ -338,6 +345,7 @@ final class AgentWorkspace {
                 process.destroyForcibly();
             }
             read.cancel(true);
+            overflow.cancel(true);
         }
     }
 
@@ -352,5 +360,7 @@ final class AgentWorkspace {
     }
     private record Artifact(Path repository, String commit, String path, byte[] content) {}
     private record GitResult(int exitCode, byte[] output) {}
+    static final class GitPathTooLong extends IOException {}
+    static final class GitFailure extends IOException {}
     static final class ArtifactConflict extends IOException {}
 }

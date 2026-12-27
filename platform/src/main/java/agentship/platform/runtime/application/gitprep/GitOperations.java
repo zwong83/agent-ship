@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 public class GitOperations {
     private static final Set<String> SAFE_FAILURES=Set.of("GIT_AUTH_REQUIRED","GIT_PERMISSION_DENIED","GIT_TARGET_CONFLICT",
             "GIT_PROVIDER_UNAVAILABLE","GIT_PREPARATION_FAILED","EXTERNAL_GRANT_REQUIRED","GIT_EVIDENCE_MISMATCH",
-            "GIT_REPOSITORY_EMPTY","GIT_NAMESPACE_UNAVAILABLE","GIT_BASE_BRANCH_UNAVAILABLE");
+            "GIT_REPOSITORY_EMPTY","GIT_NAMESPACE_UNAVAILABLE","GIT_BASE_BRANCH_UNAVAILABLE","GIT_TIMEOUT","GIT_OPERATION_FAILED");
     private final GitPreparationStore store;
     private final RequirementRepositories requirements;
     private final ObjectMapper mapper;
@@ -162,11 +162,14 @@ public class GitOperations {
                 .orElseThrow(()->new ApiProblem(403,"EXTERNAL_SCOPE_DENIED","The external operation does not belong to the current Git task"));
     }
     private void validateRepository(TaskContext context,JsonNode repo) {
-        String provider=context.run().get("mode").equals("demo")?"demo":"github";
+        String provider=GitPlan.provider((String)context.run().get("mode"));
         if(repo==null || !provider.equals(RequestFields.text(repo,"provider",20)) || !GitPlan.repository(context.run()).equalsIgnoreCase(RequestFields.text(repo,"displayName",300))) {
             throw RequestFields.conflict("GIT_EVIDENCE_MISMATCH","Warehouse evidence does not match run mode or target location");
         }
         String id=RequestFields.text(repo,"repositoryId",200),branch=RequestFields.text(repo,"defaultBranch",200);
+        if (provider.equals("local") && !id.equals("local:" + GitPlan.repository(context.run()))) {
+            throw RequestFields.conflict("GIT_EVIDENCE_MISMATCH","Local repository identity does not match this requirement.");
+        }
         if(provider.equals("github") && !id.matches("[0-9]{1,30}")) throw ApiProblem.invalid();
         if(!branch.matches("[A-Za-z0-9][A-Za-z0-9._/-]{0,199}") || branch.contains("..") || branch.contains("//") || branch.endsWith("/") || branch.endsWith(".") || branch.endsWith(".lock")) throw ApiProblem.invalid();
         if(context.run().get("github_namespace")==null && provider.equals("github") && !id.equals(context.run().get("provider_repository_id"))) {
