@@ -51,6 +51,15 @@ def nested_routes(roles):
     return {"stages": [{"id": str(uuid4()), "name": "Nested checks", "nodes": [outer, passed, inner, inner_pass, inner_repair, end]}]}
 
 
+def expected_graph(graph):
+    """Legacy requests omit the explicit collection flag returned by the platform."""
+    data = deepcopy(graph)
+    for stage in data["stages"]:
+        for node in stage["nodes"]:
+            node.setdefault("collectRequirements", False)
+    return data
+
+
 def test_graphs(owner, outsider, connect):
     roles = [agent(owner, index) for index in range(5)]
     old_payload = {"name": "Flow role 0", "version": 0, "project": None,
@@ -68,8 +77,8 @@ def test_graphs(owner, outsider, connect):
     created = owner.post("/api/objects/flows", command, 201, key=key)
     assert created["workflowVersion"] == 1
     path = "/api/objects/flows/" + created["id"]
-    assert created["data"] == original
-    assert owner.get(path)["data"] == original
+    assert created["data"] == expected_graph(original)
+    assert owner.get(path)["data"] == expected_graph(original)
     assert owner.post("/api/objects/flows", command, 201, key=key)["id"] == created["id"]
     outsider.get(path, (403, 404))
 
@@ -82,39 +91,39 @@ def test_graphs(owner, outsider, connect):
 
     invalid = deepcopy(original)
     invalid["stages"][-1]["nodes"].pop()
-    rejected(invalid, "结束")
+    rejected(invalid, "end node")
     invalid = deepcopy(original)
     invalid["stages"][-1]["nodes"].reverse()
-    rejected(invalid, "结束")
+    rejected(invalid, "end node")
     invalid = deepcopy(original)
     invalid["stages"][-1]["nodes"][-1]["agentIds"] = [roles[1]["id"]]
-    rejected(invalid, "结束")
+    rejected(invalid, "end node")
     invalid = deepcopy(original)
     nodes = invalid["stages"][1]["nodes"]
     nodes[0]["dependencies"] = [nodes[1]["id"]]
     nodes[1]["dependencies"] = [nodes[0]["id"]]
-    rejected(invalid, "循环")
+    rejected(invalid, "circular")
     invalid = deepcopy(original)
     invalid["stages"][1]["nodes"][1]["dependencies"] = []
     invalid["stages"][0]["nodes"][0]["dependencies"] = [invalid["stages"][1]["nodes"][1]["id"]]
-    rejected(invalid, "阶段")
+    rejected(invalid, "stage")
     invalid = deepcopy(original)
     invalid["stages"][0]["nodes"][0]["dependencies"] = [str(uuid4())]
-    rejected(invalid, "依赖")
+    rejected(invalid, "dependent node")
     invalid = deepcopy(original)
     invalid["stages"][0]["nodes"][0]["agentIds"].append(roles[1]["id"])
-    rejected(invalid, "重复")
+    rejected(invalid, "duplicate")
     invalid = deepcopy(original)
     invalid["stages"][0]["nodes"][0]["type"] = "check"
-    rejected(invalid, "路线")
+    rejected(invalid, "Check route")
     invalid = deepcopy(original)
     invalid["stages"][0]["nodes"][0]["type"] = "publish"
-    rejected(invalid, "发布")
+    rejected(invalid, "release")
 
     invalid = nested_routes(roles)
     nested = invalid["stages"][0]["nodes"]
     nested[3]["dependencies"] = [nested[1]["id"]]
-    rejected(invalid, "互斥")
+    rejected(invalid, "mutually exclusive")
 
     hidden = agent(outsider, 9)
     invalid = deepcopy(original)
@@ -134,7 +143,7 @@ def test_graphs(owner, outsider, connect):
     }
     saved = owner.call("PATCH", path, expected=200, body=update, key=update_key)[2]
     assert saved["workflowVersion"] == 2
-    assert saved["data"] == edited
+    assert saved["data"] == expected_graph(edited)
     assert owner.call("PATCH", path, expected=200, body=update, key=update_key)[2] == saved
     conflict = owner.call("PATCH", path, expected=409, body={**update, "data": original}, key=update_key)[2]
     assert conflict["error"]["code"] == "IDEMPOTENCY_CONFLICT"
@@ -200,7 +209,7 @@ def test_routes_and_legacy(owner, roles, connect):
     nodes[3]["dependencies"] = [nodes[2]["id"]]
     nodes[4]["dependencies"] = [nodes[2]["id"]]
     valid = owner.post("/api/objects/flows", {"name": "Nested route scopes", "data": nested}, 201)
-    assert valid["data"] == nested
+    assert valid["data"] == expected_graph(nested)
 
     routes = nested_routes(roles)
     check, passed, repair, _, _, end = routes["stages"][0]["nodes"]
@@ -210,7 +219,7 @@ def test_routes_and_legacy(owner, roles, connect):
     cross_stage = {"stages": [{"id": str(uuid4()), "name": "Earlier repair", "nodes": [repair]},
                               {"id": str(uuid4()), "name": "Check", "nodes": [check, passed, end]}]}
     valid = owner.post("/api/objects/flows", {"name": "Controlled earlier repair", "data": cross_stage}, 201)
-    assert valid["data"] == cross_stage
+    assert valid["data"] == expected_graph(cross_stage)
     broken = deepcopy(cross_stage)
     broken["stages"][0]["nodes"][0]["dependencies"] = [check["id"]]
     owner.post("/api/objects/flows", {"name": "Invalid earlier hard dependency", "data": broken}, 400)
@@ -247,7 +256,7 @@ def test_routes_and_legacy(owner, roles, connect):
     converted = owner.call("PATCH", legacy_path, expected=200, body={
         "name": "Converted legacy flow", "expectedVersion": 1, "data": ending})[2]
     assert converted["workflowVersion"] == 1 and converted["version"] == 2
-    assert "use" in converted["allowedActions"] and converted["data"] == ending
+    assert "use" in converted["allowedActions"] and converted["data"] == expected_graph(ending)
     assert legacy in {item["id"] for item in owner.get(candidates)["items"]}
     print("PASS nested and cross-stage routes, zero repair limit, coordinator-only, end-only and legacy conversion")
 
@@ -256,13 +265,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--java", type=Path, required=True)
     parser.add_argument("--jar", type=Path, default=JAR)
+    parser.add_argument("--pg-bin", type=Path, default=WORKSPACE / "tools" / "pg17" / "bin")
     args = parser.parse_args()
     sys.path.insert(0, str(WORKSPACE / "pg-python"))
     import psycopg
 
     with tempfile.TemporaryDirectory(prefix="flow-config-", dir=WORKSPACE) as folder:
         scratch = Path(folder)
-        with postgres(WORKSPACE / "tools" / "pg17" / "bin", scratch) as database_port:
+        with postgres(args.pg_bin, scratch) as database_port:
             def connect():
                 return psycopg.connect(host="127.0.0.1", port=database_port, user="design_check", dbname="postgres")
             key = secrets.token_urlsafe(40)

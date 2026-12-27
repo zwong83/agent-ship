@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.catalog.infrastructure.mapper.WorkflowMapper">
+
+    <select id="nextVersion" resultType="Long">
+        SELECT coalesce(max(version),0)+1 FROM workflow_version WHERE workflow_id=#{id}
+    </select>
+
+    <insert id="insertVersion">
+        INSERT INTO workflow_version(workflow_id,version,saved_by,schema_version)
+        VALUES (#{workflow},#{version},#{actor},1)
+    </insert>
+
+    <insert id="insertStage">
+        INSERT INTO workflow_stage(workflow_id,workflow_version,stage_id,name,ordinal)
+        VALUES (#{workflow},#{version},#{stage},#{name},#{ordinal})
+    </insert>
+
+    <insert id="insertNode">
+        INSERT INTO workflow_node(workflow_id,workflow_version,node_id,stage_id,name,ordinal,kind,purpose,agent_order,collect_requirements)
+        VALUES (#{workflow},#{version},#{node},#{stage},#{name},#{ordinal},#{kind},#{purpose},#{agentOrder},#{collectRequirements})
+    </insert>
+
+    <insert id="insertDependency">
+        INSERT INTO workflow_dependency(workflow_id,workflow_version,node_id,prerequisite_node_id)
+        VALUES (#{workflow},#{version},#{node},#{dependency})
+    </insert>
+
+    <insert id="insertCheck">
+        INSERT INTO workflow_check(workflow_id,workflow_version,check_node_id,pass_entry_node_id,repair_entry_node_id,automatic_repair_limit)
+        VALUES (#{workflow},#{version},#{node},#{pass},#{repair},#{repairLimit})
+    </insert>
+
+    <insert id="insertRoute">
+        INSERT INTO workflow_route_node(workflow_id,workflow_version,check_node_id,node_id,outcome)
+        VALUES (#{workflow},#{version},#{check},#{node},#{outcome})
+    </insert>
+
+    <update id="seal">
+        UPDATE workflow_version SET sealed_at=clock_timestamp()
+        WHERE workflow_id=#{workflow} AND version=#{version}
+    </update>
+
+    <select id="lockAgent" resultType="java.util.UUID">
+        SELECT c.id FROM configuration c JOIN agent_definition d ON d.agent_config_id=c.id
+        WHERE d.id=#{agent} AND c.kind='agent' FOR UPDATE OF c
+    </select>
+
+    <select id="visibleVersion" resultType="Long">
+        SELECT max(v.version) FROM agent_definition d
+        JOIN configuration c ON c.id=d.agent_config_id JOIN agent_version v ON v.agent_id=d.id
+        WHERE d.id=#{agent} AND (c.owner_id=#{actor} OR EXISTS (
+            SELECT 1 FROM configuration_deputy p
+            WHERE p.configuration_id=c.id AND p.account_id=#{actor} AND p.revoked_at IS NULL))
+        GROUP BY d.id
+    </select>
+
+    <select id="currentSession" resultType="Boolean">
+        SELECT active_browser_session(#{actor},#{session})
+    </select>
+
+    <select id="workspaceAccess" resultType="String">
+        SELECT workspace_access FROM agent_version WHERE agent_id=#{agent} AND version=#{agentVersion}
+    </select>
+
+    <select id="previousAccess" resultType="String">
+        SELECT r.workspace_access FROM workflow_role r
+        WHERE r.workflow_id=#{workflow} AND r.workflow_version=(
+            SELECT max(v.version) FROM workflow_version v WHERE v.workflow_id=#{workflow} AND v.version&lt;#{version} AND v.sealed_at IS NOT NULL)
+          AND r.node_id=#{node} AND r.agent_id=#{agent} AND r.role=#{role}
+    </select>
+
+    <insert id="insertRole">
+        INSERT INTO workflow_role(workflow_id,workflow_version,node_id,node_kind,agent_id,agent_version,role,ordinal,workspace_access)
+        VALUES (#{workflow},#{version},#{node},#{kind},#{agent},#{agentVersion},#{role},#{ordinal},#{workspaceAccess})
+    </insert>
+
+    <select id="dependencies" resultType="agentship.platform.catalog.infrastructure.entity.WorkflowDependencyDO">
+        SELECT node_id,prerequisite_node_id FROM workflow_dependency
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY prerequisite_node_id
+    </select>
+
+    <select id="roles" resultType="agentship.platform.catalog.model.record.WorkflowRoleRecord">
+        SELECT node_id,agent_id,role FROM workflow_role
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY ordinal
+    </select>
+
+    <select id="checks" resultType="agentship.platform.catalog.infrastructure.entity.WorkflowCheckDO">
+        SELECT check_node_id,pass_entry_node_id,repair_entry_node_id,automatic_repair_limit FROM workflow_check
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version}
+    </select>
+
+    <select id="routes" resultType="agentship.platform.catalog.infrastructure.entity.WorkflowRouteDO">
+        SELECT node_id,check_node_id,outcome FROM workflow_route_node
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version}
+    </select>
+
+    <select id="nodes" resultType="agentship.platform.catalog.infrastructure.entity.WorkflowNodeDO">
+        SELECT node_id,stage_id,name,kind,purpose,agent_order,collect_requirements FROM workflow_node
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY ordinal
+    </select>
+
+    <select id="stages" resultType="agentship.platform.catalog.infrastructure.entity.WorkflowStageDO">
+        SELECT stage_id,name FROM workflow_stage
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY ordinal
+    </select>
+</mapper>

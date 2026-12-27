@@ -52,4 +52,4 @@ Demo 验收以浏览器中的可见行为为准。
 - 触发 Agent 待回复，点击工位找到阻塞点，进入同一运行的操作页回复，确认办公室随后显示实际进度。
 - 点击已完成工位查看节点产物，并验证切换时间线时仍在同一次运行。
 
-[前端运行详情](../../frontend/src/runs.tsx) · [运行数据模型](../../frontend/src/run-api.ts) · [后端快照与事件读取](../../platform/src/main/java/agentship/platform/runtime/application/query/RunReadModel.java) · [React Three Fiber 文档](https://r3f.docs.pmnd.rs/getting-started/introduction)
+[前端运行详情](../../frontend/src/runs.tsx) · [运行数据模型](../../frontend/src/run-api.ts) · [后端快照与事件读取](../../platform/src/main/java/agentship/platform/runtime/application/service/impl/RunReadServiceImpl.java) · [React Three Fiber 文档](https://r3f.docs.pmnd.rs/getting-started/introduction)

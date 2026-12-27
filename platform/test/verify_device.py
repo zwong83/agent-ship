@@ -3,6 +3,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -115,7 +116,8 @@ def verify_https_transport(java, jar, scratch):
                 conn, _ = listener.accept()
                 with conn:
                     conn.settimeout(2)
-                    first = conn.recv(5, socket.MSG_WAITALL)
+                    with conn.makefile('rb') as stream:
+                        first = stream.read(5)
                     assert first[:2] == b'\x16\x03', 'worker did not initiate a TLS handshake'
                 listener.close()
                 assert process.wait(timeout=5) == 1, 'worker accepted a peer without a valid TLS response'
@@ -125,17 +127,28 @@ def verify_https_transport(java, jar, scratch):
     print('PASS explicit HTTPS origin uses TLS and rejects an unauthenticated peer')
 
 
+def check_private_state(path):
+    if os.name == 'nt':
+        check = Path(__file__).with_name('VerifyWorkerStateAcl.ps1')
+        subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File', str(check), str(path)], check=True)
+    else:
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java', type=Path, required=True)
     parser.add_argument('--jar', type=Path, default=JAR)
+    parser.add_argument('--pg-bin', type=Path, default=WORKSPACE / 'tools' / 'pg17' / 'bin')
     args = parser.parse_args()
     sys.path.insert(0, str(WORKSPACE / 'pg-python'))
     import psycopg
-    with tempfile.TemporaryDirectory(prefix='device-proof-', dir=WORKSPACE) as folder:
+    # The Windows worker inherits its state ACL from the private user profile.
+    directory = Path(os.environ['LOCALAPPDATA']) if os.name == 'nt' else WORKSPACE
+    with tempfile.TemporaryDirectory(prefix='device-proof-', dir=directory) as folder:
         scratch = Path(folder)
         verify_https_transport(args.java, args.jar, scratch)
-        with postgres(WORKSPACE / 'tools' / 'pg17' / 'bin', scratch) as database_port:
+        with postgres(args.pg_bin, scratch) as database_port:
             def connect(): return psycopg.connect(host='127.0.0.1', port=database_port, user='design_check', dbname='postgres')
             key, port, bridge_port = secrets.token_urlsafe(40), free_port(), free_port()
             with platform(args.java, args.jar, scratch, database_port, port, key, 'initial') as origin:
@@ -165,7 +178,7 @@ def main():
                         stored = conn.execute('SELECT consumed_at,code_digest FROM agentship_design.device_pairing').fetchone()
                         assert stored[0] is not None and pairing['code'].encode() != bytes(stored[1])
                         assert conn.execute('SELECT count(*) FROM agentship_design.device').fetchone()[0] == 1
-                    assert (scratch / 'worker' / 'device-state.json').stat().st_mode & 0o777 == 0o600
+                    check_private_state(scratch / 'worker' / 'device-state.json')
                     duplicate = subprocess.run([str(args.java), '-jar', str(args.jar), '--worker', '--platform', origin,
                         '--state-dir', str(scratch / 'worker'), '--port', str(free_port())], capture_output=True, timeout=5)
                     assert duplicate.returncode == 1, 'same device state allowed two worker processes'

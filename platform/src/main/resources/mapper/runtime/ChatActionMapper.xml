@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.ChatActionMapper">
+
+    <sql id="FAILED_ROLES">
+        SELECT t.id,t.execution_id,t.kind,t.node_id,e.wave,t.current_attempt,a.attempt_id,a.reason_code,v.display_name
+        FROM role_task t JOIN task_attempt a ON (a.task_id,a.attempt_number)=(t.id,t.current_attempt)
+        JOIN node_execution e ON e.id=t.execution_id JOIN run r ON r.id=t.run_id
+        JOIN agent_version v ON (v.agent_id,v.version)=(t.agent_id,t.agent_version)
+        WHERE t.run_id=#{run} AND r.finished_at IS NULL AND a.state='failed' AND a.disposition IS NULL
+          AND e.state IN ('running','waiting_reply','needs_attention') AND task_route_is_open(t.run_id,t.node_id)
+          AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE (x.run_id,x.node_id)=(e.run_id,e.node_id))
+    </sql>
+
+    <sql id="ACTIVE_BRD">
+        SELECT e.id AS execution_id,e.node_id,e.wave,n.name,r.current_revision,c.version AS source_version,
+            c.owner_id,v.title,v.description,q.name AS source_title,q.name_key AS source_name_key
+        FROM node_execution e JOIN run r ON r.id=e.run_id JOIN configuration c ON c.id=r.requirement_id
+        JOIN requirement q ON q.id=r.requirement_id
+        JOIN workflow_node n ON (n.workflow_id,n.workflow_version,n.node_id)=(e.workflow_id,e.workflow_version,e.node_id)
+        JOIN run_requirement_revision v ON (v.run_id,v.revision)=(r.id,r.current_revision)
+        WHERE e.run_id=#{run} AND r.finished_at IS NULL AND n.kind='work' AND n.collect_requirements
+          AND e.state IN ('running','waiting_reply','needs_attention') AND task_route_is_open(e.run_id,e.node_id)
+          AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE (x.run_id,x.node_id)=(e.run_id,e.node_id))
+    </sql>
+
+    <sql id="RERUN_GRAPH">
+        WITH RECURSIVE workflow_edges(source,target) AS (
+            SELECT d.prerequisite_node_id,d.node_id FROM workflow_dependency d JOIN run r
+                ON (d.workflow_id,d.workflow_version)=(r.workflow_id,r.workflow_version) WHERE r.id=#{run}
+            UNION
+            SELECT d.check_node_id,d.node_id FROM workflow_route_node d JOIN run r
+                ON (d.workflow_id,d.workflow_version)=(r.workflow_id,r.workflow_version) WHERE r.id=#{run}
+        ), descendants(source,target) AS (
+            SELECT source,target FROM workflow_edges
+            UNION SELECT d.source,e.target FROM descendants d JOIN workflow_edges e ON e.source=d.target
+        )
+    </sql>
+
+    <sql id="RERUN_TARGETS">
+        <include refid="agentship.platform.runtime.infrastructure.mapper.ChatActionMapper.RERUN_GRAPH"/>
+        SELECT e.node_id,e.wave,n.name FROM node_execution e JOIN run r ON r.id=e.run_id
+        JOIN workflow_node n ON (n.workflow_id,n.workflow_version,n.node_id)=(e.workflow_id,e.workflow_version,e.node_id)
+        WHERE e.run_id=#{run} AND r.finished_at IS NULL AND e.state='complete' AND n.kind='work'
+          AND e.requirement_revision&lt;r.current_revision AND task_route_is_open(e.run_id,e.node_id)
+          AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE (x.run_id,x.node_id)=(e.run_id,e.node_id))
+          AND NOT EXISTS(SELECT 1 FROM descendants d JOIN node_execution child ON child.run_id=e.run_id AND child.node_id=d.target
+              JOIN workflow_node w ON (w.workflow_id,w.workflow_version,w.node_id)=(child.workflow_id,child.workflow_version,child.node_id)
+              WHERE d.source=e.node_id AND child.started_at IS NOT NULL
+                AND (w.kind='check' OR child.state NOT IN ('complete','skipped')))
+    </sql>
+
+    <select id="send" resultType="java.util.LinkedHashMap" affectData="true" flushCache="true">
+        WITH destination AS (
+            SELECT t.id,t.run_id,a.session_ref
+            FROM node_execution e JOIN role_task t ON t.execution_id=e.id
+            JOIN task_attempt a ON (a.task_id,a.attempt_number)=(t.id,t.current_attempt)
+            JOIN agent_definition d ON d.id=t.agent_id
+            WHERE e.run_id=#{run} AND e.node_id=#{node} AND e.wave=#{wave}
+              AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE (x.run_id,x.node_id)=(e.run_id,e.node_id))
+              AND e.state IN ('running','waiting_reply','needs_attention') AND task_route_is_open(e.run_id,e.node_id)
+              AND t.kind IN ('agent','coordinator') AND a.state IN ('queued','leased','running','waiting_reply')
+              AND a.session_ref IS NOT NULL
+              AND (CAST(#{role} AS text) IS NULL AND t.kind='coordinator' OR d.role_key=#{role})
+        ), sent AS (
+            INSERT INTO chat_message(id,run_id,message_type,actor_account_id,target_task_id,body)
+            SELECT #{message},run_id,'message',#{actor},id,#{text} FROM destination
+            RETURNING id,run_id,target_task_id,body
+        )
+        INSERT INTO agent_inbox(id,run_id,task_id,session_ref,kind,payload,delivery_state)
+        SELECT #{inbox},s.run_id,s.target_task_id,d.session_ref,'message',
+            jsonb_build_object('chatMessageId',s.id,'text',s.body),'pending'
+        FROM sent s JOIN destination d ON d.id=s.target_task_id RETURNING id
+    </select>
+
+    <select id="resolve" resultType="java.util.LinkedHashMap" affectData="true" flushCache="true">
+        WITH eligible AS (
+            SELECT q.*,t.execution_id FROM agent_question q JOIN role_task t ON t.id=q.task_id
+            JOIN task_attempt a ON (a.task_id,a.attempt_number,a.attempt_id)=(t.id,t.current_attempt,q.attempt_id)
+            WHERE q.id=#{question} AND q.run_id=#{run} AND a.state='waiting_reply'
+                AND a.session_ref=q.session_ref AND task_route_is_open(t.run_id,t.node_id)
+        ), resolved AS (
+            INSERT INTO question_resolution(question_id,actor_id,action,answer)
+            SELECT id,#{actor},#{action},#{answer} FROM eligible ON CONFLICT(question_id) DO NOTHING RETURNING question_id
+        ), queued AS (
+            INSERT INTO agent_inbox(id,run_id,task_id,session_ref,kind,question_id,payload,delivery_state)
+            SELECT #{inbox},q.run_id,q.task_id,q.session_ref,#{kind},q.id,jsonb_build_object('text',CAST(#{text} AS text)),'pending'
+            FROM eligible q JOIN resolved r ON r.question_id=q.id RETURNING task_id
+        ), resumed AS (
+            UPDATE task_attempt a SET state='queued',reason_code=NULL,available_at=statement_timestamp(),
+                lease_epoch=NULL,lease_deadline=NULL
+            FROM eligible q JOIN queued i ON i.task_id=q.task_id WHERE a.attempt_id=q.attempt_id RETURNING q.execution_id
+        )
+        UPDATE node_execution e SET state='running' FROM resumed r WHERE e.id=r.execution_id RETURNING e.id
+    </select>
+
+    <select id="failedRole" resultType="java.util.LinkedHashMap">
+        <include refid="FAILED_ROLES"/>
+        AND t.id=#{task}
+    </select>
+
+    <update id="cancelInbox">
+        UPDATE agent_inbox i SET delivery_state='unknown' FROM task_attempt a
+        WHERE i.task_id=#{task} AND a.task_id=i.task_id AND a.attempt_number=#{current}
+            AND i.session_ref=a.session_ref AND i.delivery_state='pending'
+    </update>
+
+    <update id="retryRole">
+        UPDATE role_task SET current_attempt=current_attempt+1 WHERE id=#{task}
+    </update>
+
+    <insert id="insertAttempt">
+        INSERT INTO task_attempt(task_id,attempt_number,attempt_id,device_id,state,available_at)
+        SELECT id,current_attempt,#{attempt},device_id,'queued',statement_timestamp() FROM role_task WHERE id=#{task}
+    </insert>
+
+    <update id="skipRole">
+        UPDATE task_attempt SET disposition='skipped',disposed_by=#{actor},disposed_at=statement_timestamp()
+        WHERE task_id=#{task} AND attempt_number=#{current}
+    </update>
+
+    <update id="resumeExecution">
+        UPDATE node_execution SET state='running' WHERE id=#{execution}
+    </update>
+
+    <select id="activeRequirement" resultType="java.util.LinkedHashMap">
+        <include refid="ACTIVE_BRD"/>
+        AND e.node_id=#{node} AND e.wave=#{wave}
+    </select>
+
+    <select id="proposal" resultType="java.util.LinkedHashMap">
+        SELECT proposed_title,proposed_name_key,proposed_description FROM requirement_change
+        WHERE id=#{proposal} AND run_id=#{run} AND execution_id=#{execution} AND state='pending'
+            AND based_on_revision=#{revision} AND based_on_requirement_version=#{source}
+    </select>
+
+    <insert id="addProposal">
+        INSERT INTO requirement_change(id,run_id,execution_id,proposed_by,based_on_revision,based_on_requirement_version,
+            proposed_title,proposed_name_key,proposed_description,state)
+        VALUES(#{proposal},#{run},#{execution},#{actor},#{revision},#{source},#{title},#{nameKey},#{description},'pending')
+    </insert>
+
+    <update id="confirmProposal">
+        UPDATE requirement_change SET state='confirmed',confirmed_by=#{actor},confirmed_at=statement_timestamp(),
+            effective_revision=#{next} WHERE id=#{proposal}
+    </update>
+
+    <insert id="recordRevision">
+        INSERT INTO run_requirement_revision(run_id,revision,requirement_version,title,description,recorded_by)
+        SELECT #{run},#{next},version,#{title},#{description},#{actor} FROM configuration WHERE id=#{requirement}
+    </insert>
+
+    <update id="updateRun">
+        UPDATE run SET current_revision=#{next},state_version=state_version+1 WHERE id=#{run}
+    </update>
+
+    <update id="completeExecution">
+        UPDATE node_execution e SET state='complete' WHERE e.id=#{execution} AND e.state='needs_attention'
+          AND EXISTS(SELECT 1 FROM role_task t JOIN task_attempt a ON (a.task_id,a.attempt_number)=(t.id,t.current_attempt)
+            JOIN artifact f ON f.attempt_id=a.attempt_id
+            WHERE t.execution_id=e.id AND t.kind='coordinator' AND a.state='succeeded')
+    </update>
+
+    <update id="rejectStaleProposals">
+        UPDATE requirement_change SET state='rejected' WHERE run_id=#{run} AND state='pending' AND based_on_revision&lt;#{next}
+    </update>
+
+    <select id="canRerun" resultType="java.util.LinkedHashMap">
+        <include refid="RERUN_TARGETS"/>
+        AND e.node_id=#{node} AND e.wave=#{wave}
+    </select>
+
+    <update id="blockDescendants">
+        <include refid="agentship.platform.runtime.infrastructure.mapper.ChatActionMapper.RERUN_GRAPH"/>
+        UPDATE node_execution e SET state='blocked' FROM descendants d
+        WHERE d.source=#{node} AND d.target=e.node_id AND e.run_id=#{run} AND e.state='ready' AND e.started_at IS NULL
+    </update>
+
+    <insert id="rerun">
+        INSERT INTO node_execution(id,run_id,workflow_id,workflow_version,node_id,wave,requirement_revision,state)
+        SELECT #{id},id,workflow_id,workflow_version,#{node},CAST(#{wave} AS integer)+1,current_revision,'blocked'
+        FROM run WHERE id=#{run}
+    </insert>
+</mapper>

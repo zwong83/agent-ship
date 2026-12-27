@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.catalog.infrastructure.mapper.RequirementLinkMapper">
+
+    <select id="currentRepository" resultType="java.util.UUID">
+        SELECT repository_id FROM requirement WHERE id=#{id}
+    </select>
+
+    <update id="associate">
+        UPDATE requirement SET repository_id=#{repository} WHERE id=#{id}
+    </update>
+
+    <update id="bumpVersion">
+        UPDATE configuration SET version=version+1,updated_at=statement_timestamp() WHERE id=#{id}
+    </update>
+</mapper>

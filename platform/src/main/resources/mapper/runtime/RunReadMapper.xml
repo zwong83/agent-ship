@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.RunReadMapper">
+
+    <sql id="SELECT">
+        SELECT r.*,v.title,v.requirement_version,v.description,c.owner_id AS current_owner,repo.display_name AS repository_name,
+               repo.provider,repo.provider_repository_id
+        FROM run r JOIN run_requirement_revision v ON v.run_id=r.id AND v.revision=r.current_revision
+        JOIN configuration c ON c.id=r.requirement_id
+        LEFT JOIN repository repo ON repo.id=r.repository_id
+        WHERE (c.owner_id=#{actor} OR EXISTS(SELECT 1 FROM configuration_deputy d
+              WHERE d.configuration_id=c.id AND d.account_id=#{actor} AND d.revoked_at IS NULL))
+    </sql>
+
+    <select id="list" resultType="java.util.LinkedHashMap">
+        <include refid="SELECT"/>
+        <if test="project != null">AND r.project_id=#{project}</if>
+        <if test="query != null">AND v.title ILIKE #{query} ESCAPE '!'</if>
+        <if test="after != null">AND r.id &gt; #{after}</if>
+        ORDER BY r.id LIMIT #{limit}
+    </select>
+
+    <select id="canChat" resultType="Boolean">
+        SELECT can_chat(#{run},#{actor})
+    </select>
+
+    <select id="authorizedRun" resultType="java.util.LinkedHashMap">
+        <include refid="SELECT"/>
+        AND r.id=#{id}
+    </select>
+
+    <select id="stages" resultType="java.util.LinkedHashMap">
+        SELECT stage_id,name FROM workflow_stage WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY ordinal
+    </select>
+
+    <select id="nodes" resultType="java.util.LinkedHashMap">
+        SELECT n.*,e.id AS execution_id,e.state,e.wave,e.requirement_revision,e.started_at,
+               c.state AS check_state,c.current_wave,c.automatic_repair_count,c.manual_repair_count,
+               w.automatic_repair_limit,b.reason_code AS check_reason
+        FROM workflow_node n JOIN node_execution e ON e.run_id=#{run} AND e.node_id=n.node_id
+        AND e.workflow_id=n.workflow_id AND e.workflow_version=n.workflow_version
+        LEFT JOIN check_cycle c ON c.run_id=e.run_id AND c.check_node_id=e.node_id
+        LEFT JOIN workflow_check w ON w.workflow_id=n.workflow_id AND w.workflow_version=n.workflow_version
+            AND w.check_node_id=n.node_id
+        LEFT JOIN check_wave b ON b.run_id=e.run_id AND b.check_node_id=e.node_id AND b.wave=e.wave
+        WHERE n.workflow_id=#{workflow} AND n.workflow_version=#{version} AND n.stage_id=#{stage}
+        AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE x.run_id=e.run_id AND x.node_id=e.node_id)
+        ORDER BY n.ordinal
+    </select>
+
+    <select id="checkHistory" resultType="java.util.LinkedHashMap">
+        SELECT v.check_node_id,v.wave,v.outcome,v.checked_commit,v.completed_at,
+               rr.round_number,rr.kind,rr.state AS round_state
+        FROM check_wave v LEFT JOIN repair_round rr
+            ON (rr.run_id,rr.check_node_id,rr.triggering_wave)=(v.run_id,v.check_node_id,v.wave)
+        WHERE v.run_id=#{run} ORDER BY v.check_node_id,v.wave
+    </select>
+
+    <select id="dependencies" resultType="java.util.LinkedHashMap">
+        SELECT node_id,prerequisite_node_id FROM workflow_dependency
+        WHERE workflow_id=#{workflow} AND workflow_version=#{version} ORDER BY prerequisite_node_id
+    </select>
+
+    <select id="tasks" resultType="java.util.LinkedHashMap">
+        SELECT t.id,t.execution_id,t.kind,t.current_attempt,a.state,a.reason_code,a.disposition,d.role_key,v.display_name
+        FROM role_task t JOIN task_attempt a ON a.task_id=t.id AND a.attempt_number=t.current_attempt
+        JOIN agent_definition d ON d.id=t.agent_id
+        JOIN agent_version v ON v.agent_id=t.agent_id AND v.version=t.agent_version
+        JOIN workflow_role w ON w.workflow_id=t.workflow_id AND w.workflow_version=t.workflow_version
+            AND w.node_id=t.node_id AND w.agent_id=t.agent_id
+        WHERE t.run_id=#{run} ORDER BY CASE WHEN t.kind='coordinator' THEN 1 ELSE 0 END,w.ordinal,t.id
+    </select>
+
+    <select id="artifacts" resultType="java.util.LinkedHashMap">
+        SELECT a.*,e.node_id,e.wave,r.provider_repository_id
+        FROM artifact a JOIN node_execution e ON e.id=a.execution_id
+        JOIN role_task t ON t.id=a.task_id AND t.kind='coordinator'
+        LEFT JOIN repository r ON r.id=a.repository_id
+        WHERE a.run_id=#{run} ORDER BY a.created_at,a.id
+    </select>
+
+    <select id="roles" resultType="agentship.platform.runtime.model.record.RunRoleRecord">
+        SELECT a.role_key,w.agent_id,w.agent_version,w.role,w.ordinal,v.display_name
+        FROM workflow_role w JOIN agent_definition a ON a.id=w.agent_id
+        JOIN agent_version v ON v.agent_id=w.agent_id AND v.version=w.agent_version
+        WHERE w.workflow_id=#{workflow} AND w.workflow_version=#{version} AND w.node_id=#{node}
+        ORDER BY CASE WHEN w.role='coordinator' THEN 0 ELSE 1 END,w.ordinal
+    </select>
+</mapper>

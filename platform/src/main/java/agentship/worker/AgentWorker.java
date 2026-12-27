@@ -11,11 +11,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,13 +26,13 @@ final class AgentWorker implements AutoCloseable {
     private static final Pattern DEMO_REPAIR_UNTIL = Pattern.compile("\\[demo:repair-until=(\\d{1,3})]");
     private final Path jobs;
     private final GitProvider provider;
-    private final GitWorker.PlatformApi api;
+    private final WorkerPlatformClient api;
     private final boolean demo;
     private final ExecutorService executor = Executors.newFixedThreadPool(CAPACITY);
     private final Map<String,Job> active = new LinkedHashMap<>();
     private volatile boolean halted;
 
-    AgentWorker(Path state, GitProvider provider, GitWorker.PlatformApi api, boolean demo) throws IOException {
+    AgentWorker(Path state, GitProvider provider, WorkerPlatformClient api, boolean demo) throws IOException {
         jobs = AgentWorkspace.directory(state, "agent-jobs");
         this.provider = provider;
         this.api = api;
@@ -51,9 +50,9 @@ final class AgentWorker implements AutoCloseable {
             Job job = active.get(lease.path("taskId").asText());
             if (job != null && job.epoch == lease.path("epoch").asLong()) job.deadline = Instant.parse(lease.path("deadlineAt").asText());
         }
-        Map<String, List<Inbox>> inboxes = new LinkedHashMap<>();
+        Map<String, List<AgentInboxRecord>> inboxes = new LinkedHashMap<>();
         for (JsonNode value : response.path("inbox")) {
-            Inbox inbox = Inbox.parse(value);
+            AgentInboxRecord inbox = AgentInboxRecord.parse(value);
             if (inbox != null) inboxes.computeIfAbsent(inbox.task(), ignored -> new ArrayList<>()).add(inbox);
         }
         active.forEach((task, job) -> job.offer(inboxes.getOrDefault(task, List.of())));
@@ -74,7 +73,7 @@ final class AgentWorker implements AutoCloseable {
             if (journal.deliver() || journal.finished()) return;
             journal.flushDelivery();
             if (journal.hasQuestion()) {
-                Inbox answer = journal.nextInbox(true);
+                AgentInboxRecord answer = journal.nextInbox(true);
                 if (answer != null) journal.beginContinuation(answer);
             }
             if (journal.hasTerminal()) {
@@ -83,7 +82,7 @@ final class AgentWorker implements AutoCloseable {
             }
             try {
                 if (!journal.workspaceReady()) {
-                    if (journal.started()) throw new ResumeRequired();
+                    if (journal.started()) throw new ResumeRequiredException();
                     workspace.prepare(job.coordinator, job.writable());
                     journal.workspaceReady(workspace.revision());
                 }
@@ -94,25 +93,25 @@ final class AgentWorker implements AutoCloseable {
                 } else {
                     executeRole(job, workspace, journal);
                 }
-            } catch (AgentWorkspace.ArtifactConflict conflict) {
+            } catch (AgentWorkspace.ArtifactConflictException conflict) {
                 fail(journal, "AGENT_ARTIFACT_CONFLICT", "There is a conflict between the role or the upstream code, and the respective products have been reserved for processing.");
-            } catch (ResumeRequired ambiguous) {
+            } catch (ResumeRequiredException ambiguous) {
                 fail(journal, "AGENT_RESUME_REQUIRED", "Unable to confirm the results of the original Codex session, please check on the initiating computer.");
-            } catch (PlatformRejection rejection) {
+            } catch (PlatformRejectionException rejection) {
                 throw rejection;
-            } catch (AgentWorkspace.GitPathTooLong overflow) {
+            } catch (AgentWorkspace.GitPathTooLongException overflow) {
                 fail(journal, "AGENT_PATH_TOO_LONG", "Git hit a path length limit. Use a shorter private worker state path and retry.");
-            } catch (CodexStartFailed unavailable) {
+            } catch (CodexStartFailedException unavailable) {
                 fail(journal, "CODEX_START_FAILED", "Check the Codex CLI, local sign-in and worker environment, then retry this role.");
             } catch (Exception failure) {
-                if (!journal.workspaceReady() || failure instanceof AgentWorkspace.GitFailure) {
+                if (!journal.workspaceReady() || failure instanceof AgentWorkspace.GitFailureException) {
                     fail(journal, "AGENT_WORKSPACE_FAILED", "Check Git, local repository and workspace access, then retry the role.");
                 } else {
                     fail(journal, "AGENT_EXECUTION_FAILED", "The local agent could not finish its task. Check the configured role and skills.");
                 }
             }
             journal.reportTerminal();
-        } catch (PlatformRejection rejection) {
+        } catch (PlatformRejectionException rejection) {
             job.fenced = true;
             if (!rejection.fenced()) halted = true;
         } catch (Exception unavailable) {
@@ -127,7 +126,7 @@ final class AgentWorker implements AutoCloseable {
     }
 
     private void executeRole(Job job, AgentWorkspace workspace, Journal journal) throws Exception {
-        CodexAppServer.Result result = journal.savedResult();
+        CodexResultRecord result = journal.savedResult();
         if (result == null) {
             result = demo ? demoResult(job, workspace, journal) : codexResult(job, workspace, journal);
             journal.saveResult(result);
@@ -172,7 +171,7 @@ final class AgentWorker implements AutoCloseable {
         String revision = journal.data.path("workspaceRevision").asText();
         JsonNode candidate = job.input.path("checkCandidate");
         JsonNode evidence = journal.data.path("mavenCheck");
-        MavenCandidateCheck.Result result;
+        CandidateCheckResultRecord result;
         if (evidence.isMissingNode()) {
             journal.progress();
             try {
@@ -180,7 +179,7 @@ final class AgentWorker implements AutoCloseable {
                 if (job.gitDiffCheck() && !"unresolved".equals(result.outcome())) {
                     String diff = workspace.checkGitDiff(revision);
                     String combined = "unresolved".equals(diff) ? diff : "repair".equals(diff) ? diff : result.outcome();
-                    result = new MavenCandidateCheck.Result(combined, result.detail() + " Git diff check:" + checkLabel(diff) + ".");
+                    result = new CandidateCheckResultRecord(combined, result.detail() + " Git diff check:" + checkLabel(diff) + ".");
                 }
             } catch (Exception unavailable) {
                 job.assertLease();
@@ -190,7 +189,7 @@ final class AgentWorker implements AutoCloseable {
             journal.save();
         } else {
             result = candidate.equals(evidence.path("candidate"))
-                    ? JSON.treeToValue(evidence.path("result"), MavenCandidateCheck.Result.class)
+                    ? JSON.treeToValue(evidence.path("result"), CandidateCheckResultRecord.class)
                     : MavenCandidateCheck.unresolved("The local inspection record is inconsistent with this candidate.");
         }
         String report = "# Maven Development Check\n\nChecked commit:`" + revision + "`\n\n"
@@ -224,21 +223,21 @@ final class AgentWorker implements AutoCloseable {
         journal.terminal("complete", output);
     }
 
-    private CodexAppServer.Result demoResult(Job job, AgentWorkspace workspace, Journal journal) throws Exception {
+    private CodexResultRecord demoResult(Job job, AgentWorkspace workspace, Journal journal) throws Exception {
         if (journal.threadId() == null) journal.thread("demo-" + job.attempt);
         journal.intent();
         String answer = journal.continuationId();
-        if (answer != null && !journal.seen(answer) && journal.continuationInput() == null) throw new ResumeRequired();
+        if (answer != null && !journal.seen(answer) && journal.continuationInput() == null) throw new ResumeRequiredException();
         journal.turn("demo-turn-" + (answer == null ? job.attempt : answer));
         journal.progress();
         if (answer != null && !journal.seen(answer)) journal.delivered(answer);
-        for (Inbox message; (message = journal.nextInbox(false)) != null;) journal.delivered(message.id());
+        for (AgentInboxRecord message; (message = journal.nextInbox(false)) != null;) journal.delivered(message.id());
         String instructions = job.input.path("roleInstruction").asText();
         if (instructions.contains("[demo:question]") && answer == null) {
-            return new CodexAppServer.Result("question", "", "Please add the acceptance conditions for this node.", "none");
+            return new CodexResultRecord("question", "", "Please add the acceptance conditions for this node.", "none");
         }
         if (instructions.contains("[demo:fail]")) {
-            return new CodexAppServer.Result("failure", "", "", "none");
+            return new CodexResultRecord("failure", "", "", "none");
         }
         String heading = job.coordinator ? "Demo node final product" : "Demo Agent product";
         String context = workspace.context();
@@ -248,7 +247,7 @@ final class AgentWorker implements AutoCloseable {
                 + "node:" + job.input.path("node").path("name").asText() + "\n"
                 + (context.length() <= 24_000 ? context : context.substring(0, 24_000));
         String reply = journal.lastInboxId() == null ? "" : "The message for the current role has been received and execution has continued.";
-        return new CodexAppServer.Result("complete", report, "", demoVerdict(instructions, job.wave), reply);
+        return new CodexResultRecord("complete", report, "", demoVerdict(instructions, job.wave), reply);
     }
 
     private static String demoVerdict(String instructions, int wave) {
@@ -260,7 +259,7 @@ final class AgentWorker implements AutoCloseable {
         return marker.find() ? "unresolved" : wave <= lastRepairWave ? "repair" : "pass";
     }
 
-    private CodexAppServer.Result codexResult(Job job, AgentWorkspace workspace, Journal journal) throws Exception {
+    private CodexResultRecord codexResult(Job job, AgentWorkspace workspace, Journal journal) throws Exception {
         String prompt = prompt(job, workspace);
         for (int retry = 0; ; retry++) {
             job.assertLease();
@@ -283,8 +282,8 @@ final class AgentWorker implements AutoCloseable {
                 if (journal.started()) {
                     turn = codex.recoverTurn(journal.turnId(), journal.operation(), answerId != null);
                 } else {
-                    Inbox answer = journal.continuationInput();
-                    if (answerId != null && answer == null) throw new ResumeRequired();
+                    AgentInboxRecord answer = journal.continuationInput();
+                    if (answerId != null && answer == null) throw new ResumeRequiredException();
                     journal.intent();
                     journal.progress();
                     String input = answer == null ? prompt : prompt + "\n\nContinue the prior role task in this conversation.\n"
@@ -298,28 +297,28 @@ final class AgentWorker implements AutoCloseable {
                 if (pending != null) {
                     if (!codex.receivedInput(turn, pending)) {
                         journal.unknown(pending);
-                        throw new ResumeRequired();
+                        throw new ResumeRequiredException();
                     }
                     journal.delivered(pending);
                 }
                 return codex.awaitTurn(turn, () -> {
-                    Inbox message = journal.nextInbox(false);
+                    AgentInboxRecord message = journal.nextInbox(false);
                     if (message == null) return;
                     journal.beforeSteer(message.id());
                     codex.steer(turn, message.id(), message.prompt());
                     journal.delivered(message.id());
                 });
-            } catch (PlatformRejection rejection) {
+            } catch (PlatformRejectionException rejection) {
                 throw rejection;
-            } catch (ResumeRequired ambiguous) {
+            } catch (ResumeRequiredException ambiguous) {
                 throw ambiguous;
             } catch (IOException unavailable) {
                 if (retry == 0) continue;
                 String answer = journal.continuationId();
                 if (answer != null && !journal.seen(answer)) journal.unknown(answer);
                 if (journal.pendingSteer() != null) journal.unknown(journal.pendingSteer());
-                if (journal.started() || answer != null) throw new ResumeRequired();
-                throw new CodexStartFailed();
+                if (journal.started() || answer != null) throw new ResumeRequiredException();
+                throw new CodexStartFailedException();
             }
         }
     }
@@ -370,7 +369,7 @@ final class AgentWorker implements AutoCloseable {
         final int wave;
         final boolean coordinator;
         final JsonNode input, checkpoint;
-        final Map<String, Inbox> inbox = new LinkedHashMap<>();
+        final Map<String, AgentInboxRecord> inbox = new LinkedHashMap<>();
         volatile Instant deadline;
         volatile boolean fenced;
 
@@ -388,15 +387,15 @@ final class AgentWorker implements AutoCloseable {
         }
 
         Map<String,Object> lease() { return Map.of("taskId", task, "attemptId", attempt, "epoch", epoch); }
-        synchronized void offer(List<Inbox> items) {
-            for (Inbox item : items) {
+        synchronized void offer(List<AgentInboxRecord> items) {
+            for (AgentInboxRecord item : items) {
                 if (inbox.size() >= 64) break;
                 if (item.revision() == 0 || item.revision() == input.path("requirementRevision").asLong()) {
                     inbox.putIfAbsent(item.id(), item);
                 }
             }
         }
-        synchronized List<Inbox> availableInbox() { return List.copyOf(inbox.values()); }
+        synchronized List<AgentInboxRecord> availableInbox() { return List.copyOf(inbox.values()); }
         synchronized void removeInbox(String id) { inbox.remove(id); }
         boolean check() { return coordinator && "check".equals(input.path("node").path("type").asText()); }
         boolean gitDiffCheck() { return check() && input.path("roleInstruction").asText().contains("[check:git-diff]"); }
@@ -414,35 +413,8 @@ final class AgentWorker implements AutoCloseable {
         }
     }
 
-    private record Inbox(String id, String task, String session, String kind, String text, long revision) {
-        private static final Set<String> KINDS = Set.of("message", "handoff", "answer", "continue_without_answer", "change_confirmed");
-        private static Inbox parse(JsonNode value) {
-            String id = value.path("id").asText(), task = value.path("taskId").asText(), session = value.path("sessionRef").asText();
-            String kind = value.path("kind").asText(), text = value.path("text").asText();
-            if (!uuid(id) || !uuid(task) || session.isBlank() || session.length() > 500 || !KINDS.contains(kind)
-                    || text.length() > 10_000 || text.indexOf(0) >= 0) return null;
-            return new Inbox(id, task, session, kind, text, value.path("requirementRevision").asLong());
-        }
-
-        private static boolean uuid(String value) {
-            try { return UUID.fromString(value).toString().equals(value); }
-            catch (IllegalArgumentException malformed) { return false; }
-        }
-
-        boolean answer() { return kind.equals("answer") || kind.equals("continue_without_answer"); }
-
-        String prompt() {
-            return switch (kind) {
-                case "answer" -> "Operator answer to your prior question:\n" + text;
-                case "continue_without_answer" -> "The question was canceled. Please continue based on the information available.";
-                case "change_confirmed" -> "A later requirement revision was confirmed. Continue this task with its original pinned input.";
-                default -> "Operator message for your current role:\n" + text;
-            };
-        }
-    }
-
-    private static final class ResumeRequired extends IOException {}
-    private static final class CodexStartFailed extends IOException {}
+    private static final class ResumeRequiredException extends IOException {}
+    private static final class CodexStartFailedException extends IOException {}
 
     private final class Journal {
         final Path file;
@@ -484,8 +456,8 @@ final class AgentWorker implements AutoCloseable {
         boolean hasTerminal() { return data.has("terminal"); }
         boolean hasQuestion() { return "question".equals(data.path("terminal").path("type").asText()); }
 
-        Inbox nextInbox(boolean answer) {
-            for (Inbox item : job.availableInbox()) {
+        AgentInboxRecord nextInbox(boolean answer) {
+            for (AgentInboxRecord item : job.availableInbox()) {
                 if (!item.session().equals(threadId()) || seen(item.id())) {
                     job.removeInbox(item.id());
                 } else if (item.answer() == answer) return item;
@@ -495,14 +467,14 @@ final class AgentWorker implements AutoCloseable {
 
         String continuationId() { return data.path("continuationId").asText(null); }
 
-        Inbox continuationInput() {
+        AgentInboxRecord continuationInput() {
             String id = continuationId();
             if (id == null) return null;
             return job.availableInbox().stream().filter(item -> id.equals(item.id()) && item.session().equals(threadId()) && item.answer())
                     .findFirst().orElse(null);
         }
 
-        void beginContinuation(Inbox answer) throws Exception {
+        void beginContinuation(AgentInboxRecord answer) throws Exception {
             data.remove(List.of("result", "terminal", "turnId", "providerOperationKey", "finished", "lastInboxId", "replyReported"));
             data.put("continuationId", answer.id());
             save();
@@ -545,11 +517,11 @@ final class AgentWorker implements AutoCloseable {
             deliver();
         }
 
-        CodexAppServer.Result savedResult() throws Exception {
-            return data.has("result") ? JSON.treeToValue(data.get("result"), CodexAppServer.Result.class) : null;
+        CodexResultRecord savedResult() throws Exception {
+            return data.has("result") ? JSON.treeToValue(data.get("result"), CodexResultRecord.class) : null;
         }
 
-        void saveResult(CodexAppServer.Result result) throws Exception {
+        void saveResult(CodexResultRecord result) throws Exception {
             data.set("result", JSON.valueToTree(result));
             save();
         }
@@ -593,7 +565,7 @@ final class AgentWorker implements AutoCloseable {
                 try {
                     api.post("/api/worker/jobs/" + job.task + "/event", outbox.get("body"), outbox.path("key").asText());
                     break;
-                } catch (PlatformRejection rejection) {
+                } catch (PlatformRejectionException rejection) {
                     throw rejection;
                 } catch (Exception unavailable) {
                     Thread.sleep(500);

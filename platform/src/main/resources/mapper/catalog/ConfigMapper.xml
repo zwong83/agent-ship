@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.catalog.infrastructure.mapper.ConfigMapper">
+
+    <sql id="READ_OBJECTS">
+        SELECT c.id,c.owner_id,c.version,
+               coalesce(r.name,w.name,g.name) AS name,
+               lower(coalesce(r.name,w.name,g.name)) AS sort_name,
+               r.project_id,r.description AS requirement_description,
+               repo.provider,repo.provider_repository_id,repo.display_name AS repository_name,
+               def.id AS agent_id,def.role_key,
+               av.display_name AS agent_display_name,lower(av.display_name) AS agent_sort_name,
+               av.instruction,av.skill_ref,av.workspace_access,
+               EXISTS (SELECT 1 FROM configuration_deputy d
+                       WHERE d.configuration_id=c.id AND d.account_id=#{actor}
+                         AND d.revoked_at IS NULL) AS deputy,
+               EXISTS (SELECT 1 FROM configuration_deputy d
+                       WHERE d.configuration_id=c.id AND d.account_id=#{actor}
+                         AND d.revoked_at IS NOT NULL) AS former_deputy,
+               (SELECT max(wv.version) FROM workflow_version wv WHERE wv.workflow_id=c.id AND wv.sealed_at IS NOT NULL) AS workflow_version
+        FROM configuration c
+        LEFT JOIN requirement r ON r.id=c.id
+        LEFT JOIN workflow w ON w.id=c.id
+        LEFT JOIN agent_config g ON g.id=c.id
+        LEFT JOIN repository repo ON repo.id=r.repository_id
+        LEFT JOIN agent_definition def ON def.agent_config_id=g.id
+        LEFT JOIN LATERAL (
+            SELECT display_name,instruction,skill_ref,workspace_access
+            FROM agent_version WHERE agent_id=def.id ORDER BY version DESC LIMIT 1
+        ) av ON true
+    </sql>
+
+    <sql id="ACTIVE_RELATIONSHIP">
+        (c.owner_id=#{actor} OR EXISTS (
+            SELECT 1 FROM configuration_deputy d
+            WHERE d.configuration_id=c.id AND d.account_id=#{actor} AND d.revoked_at IS NULL
+        ))
+    </sql>
+
+    <sql id="sortName">
+        <choose>
+            <when test="catalog">lower(av.display_name)</when>
+            <otherwise>lower(coalesce(r.name,w.name,g.name))</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="sortId">
+        <choose><when test="catalog">def.id</when><otherwise>c.id</otherwise></choose>
+    </sql>
+
+    <select id="currentSession" resultType="Boolean">
+        SELECT active_browser_session(#{actor},#{session})
+    </select>
+
+    <select id="get" resultType="agentship.platform.catalog.model.record.ConfigDetailRecord">
+        <include refid="READ_OBJECTS"/>
+        WHERE c.id=#{id} AND c.kind=#{kind}
+    </select>
+
+    <select id="lock" resultType="agentship.platform.catalog.model.record.ConfigHeaderRecord">
+        SELECT id,owner_id,version FROM configuration
+        WHERE id=#{id} AND kind=#{kind} FOR UPDATE
+    </select>
+
+    <select id="list" resultType="agentship.platform.catalog.model.record.ConfigDetailRecord">
+        <include refid="READ_OBJECTS"/>
+        WHERE c.kind=#{kind} AND
+        <choose>
+            <when test="ownerOnly">c.owner_id=#{actor}</when>
+            <otherwise><include refid="ACTIVE_RELATIONSHIP"/></otherwise>
+        </choose>
+        <if test="project != null">AND r.project_id=#{project}</if>
+        <if test="catalog">AND def.id IS NOT NULL AND av.display_name IS NOT NULL</if>
+        <if test="usableFlow">
+            AND EXISTS (SELECT 1 FROM workflow_version wv WHERE wv.workflow_id=c.id AND wv.sealed_at IS NOT NULL)
+        </if>
+        AND strpos(<include refid="sortName"/>,#{needle}) &gt; 0
+        <if test="afterId != null">
+            AND (<include refid="sortName"/>,<include refid="sortId"/>) &gt; (#{afterName},#{afterId})
+        </if>
+        ORDER BY <include refid="sortName"/>,<include refid="sortId"/> LIMIT #{count}
+    </select>
+
+    <select id="projectPermission" resultType="Boolean">
+        SELECT EXISTS (SELECT 1 FROM project_permission
+         WHERE project_id=#{project} AND account_id=#{actor} AND capability=#{capability}
+           AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at&gt;statement_timestamp()))
+    </select>
+
+    <select id="projects" resultType="agentship.platform.catalog.model.record.ProjectSummaryRecord">
+        SELECT p.id,p.name,lower(p.name) AS sort_name FROM project p
+        WHERE EXISTS (
+            SELECT 1 FROM project_permission pp
+            WHERE pp.project_id=p.id AND pp.account_id=#{actor} AND pp.capability='view_project'
+              AND pp.revoked_at IS NULL AND (pp.expires_at IS NULL OR pp.expires_at&gt;statement_timestamp())
+        ) AND strpos(lower(p.name),#{needle})&gt;0
+        <if test="afterId != null">AND (lower(p.name),p.id) &gt; (#{afterName},#{afterId})</if>
+        ORDER BY lower(p.name),p.id LIMIT #{count}
+    </select>
+
+    <select id="owner" resultType="agentship.platform.catalog.model.record.ConfigIdentityRecord">
+        SELECT id,display_name,username FROM account WHERE id=#{id}
+    </select>
+
+    <select id="deputies" resultType="agentship.platform.catalog.model.record.ConfigIdentityRecord">
+        SELECT a.id,a.display_name,a.username FROM configuration_deputy d
+        JOIN account a ON a.id=d.account_id
+        WHERE d.configuration_id=#{id} AND d.revoked_at IS NULL
+        ORDER BY a.username_key,a.id
+    </select>
+
+    <select id="activeAccount" resultType="agentship.platform.catalog.model.record.ConfigIdentityRecord">
+        SELECT id,display_name,username FROM account WHERE username_key=#{username} AND status='active'
+    </select>
+
+    <select id="lockName" resultType="map">
+        SELECT pg_advisory_xact_lock(hashtextextended(#{key},0))
+    </select>
+
+    <select id="requirementName" resultType="agentship.platform.catalog.model.record.ConfigHeaderRecord">
+        SELECT c.id,c.owner_id,c.version FROM requirement r
+        JOIN configuration c ON c.id=r.id WHERE r.name_key=#{key}
+    </select>
+
+    <insert id="createBase">
+        INSERT INTO configuration(id,kind,owner_id,version) VALUES (#{id},#{kind},#{actor},1)
+    </insert>
+
+    <insert id="createRequirement">
+        INSERT INTO requirement(id,project_id,name,name_key,description)
+        VALUES (#{id},#{project},#{name},#{nameKey},#{description})
+    </insert>
+
+    <update id="updateRequirement">
+        UPDATE requirement SET name=#{name},name_key=#{nameKey},description=#{description} WHERE id=#{id}
+    </update>
+
+    <insert id="createFlow">
+        INSERT INTO workflow(id,name) VALUES (#{id},#{name})
+    </insert>
+
+    <update id="renameFlow">
+        UPDATE workflow SET name=#{name} WHERE id=#{id}
+    </update>
+
+    <insert id="createAgent">
+        INSERT INTO agent_config(id,name) VALUES (#{id},#{name})
+    </insert>
+
+    <insert id="createDefinition">
+        INSERT INTO agent_definition(id,role_key,source,agent_config_id)
+        VALUES (#{id},#{roleKey},'configured',#{id})
+    </insert>
+
+    <select id="roleKeyExists" resultType="Boolean">
+        SELECT EXISTS (SELECT 1 FROM agent_definition WHERE role_key=#{roleKey})
+    </select>
+
+    <update id="renameAgent">
+        UPDATE agent_config SET name=#{name} WHERE id=#{id}
+    </update>
+
+    <insert id="writeAgentVersion">
+        INSERT INTO agent_version(agent_id,version,display_name,instruction,skill_ref,workspace_access)
+        SELECT #{id},coalesce(max(version),0)+1,#{name},#{instruction},#{skillRef},#{workspaceAccess}
+        FROM agent_version WHERE agent_id=#{id}
+    </insert>
+
+    <update id="bumpVersion">
+        UPDATE configuration SET version=version+1,updated_at=statement_timestamp() WHERE id=#{id}
+    </update>
+
+    <insert id="addDeputy">
+        INSERT INTO configuration_deputy(configuration_id,account_id,granted_by)
+        VALUES (#{object},#{target},#{owner})
+        ON CONFLICT(configuration_id,account_id) DO UPDATE
+        SET granted_by=excluded.granted_by,granted_at=statement_timestamp(),revoked_at=NULL
+    </insert>
+
+    <update id="removeDeputy">
+        UPDATE configuration_deputy SET revoked_at=statement_timestamp()
+        WHERE configuration_id=#{object} AND account_id=#{target} AND revoked_at IS NULL
+    </update>
+
+    <update id="transfer">
+        UPDATE configuration
+        SET owner_id=#{to},version=version+1,updated_at=statement_timestamp() WHERE id=#{object}
+    </update>
+
+    <update id="revokeDeputies">
+        UPDATE configuration_deputy SET revoked_at=statement_timestamp()
+        WHERE configuration_id=#{object} AND account_id IN (#{from},#{to}) AND revoked_at IS NULL
+    </update>
+
+    <insert id="reserve">
+        INSERT INTO command_receipt(actor_kind,actor_account_id,scope,request_key,request_digest)
+        VALUES ('account',#{actor},#{scope},#{key},#{digest})
+        ON CONFLICT (actor_kind,actor_id,scope,request_key) DO NOTHING
+    </insert>
+
+    <select id="receipt" resultType="agentship.platform.catalog.model.record.ConfigReceiptRecord">
+        SELECT request_digest,result_kind,result_id,false AS fresh FROM command_receipt
+        WHERE actor_kind='account' AND actor_id=#{actor} AND scope=#{scope} AND request_key=#{key}
+    </select>
+
+    <update id="finish">
+        UPDATE command_receipt SET accepted_at=statement_timestamp(),result_kind=#{kind},result_id=#{result}
+        WHERE actor_kind='account' AND actor_id=#{actor} AND scope=#{scope} AND request_key=#{key}
+    </update>
+
+    <insert id="audit">
+        INSERT INTO audit_event(id,request_id,actor_account_id,target_kind,target_id,action,outcome)
+        VALUES (#{id},#{request},#{actor},#{kind},#{object},#{action},'accepted')
+    </insert>
+</mapper>

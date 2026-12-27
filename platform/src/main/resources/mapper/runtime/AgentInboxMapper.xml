@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.AgentInboxMapper">
+
+    <select id="pending" resultType="agentship.platform.runtime.model.record.InboxMessageRecord">
+        SELECT i.id,i.task_id,i.session_ref,i.kind,i.question_id,i.created_at,
+            coalesce(i.payload-&gt;&gt;'text','Continue using the available information.') AS body,
+            i.payload-&gt;&gt;'chatMessageId' AS message_id,t.requirement_revision
+        FROM agent_inbox i JOIN role_task t ON t.id=i.task_id
+        WHERE i.run_id=#{run} AND i.task_id=#{task} AND i.session_ref=#{session} AND i.delivery_state='pending'
+        ORDER BY CASE WHEN i.kind IN ('answer','continue_without_answer') THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 16
+    </select>
+
+    <update id="updateDelivery">
+        UPDATE agent_inbox SET
+            delivery_state=CASE WHEN delivery_state='delivered' THEN 'delivered' ELSE #{state} END,
+            delivered_at=CASE WHEN #{state}='delivered' THEN coalesce(delivered_at,statement_timestamp()) ELSE delivered_at END
+        WHERE run_id=#{run} AND task_id=#{task} AND session_ref=#{session} AND id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </update>
+
+    <select id="delivered" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM agent_inbox WHERE id=#{id} AND run_id=#{run} AND task_id=#{task}
+            AND session_ref=#{session} AND delivery_state='delivered')
+    </select>
+
+    <select id="replied" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM chat_message WHERE run_id=#{run} AND actor_task_id=#{task} AND in_reply_to_inbox_id=#{id})
+    </select>
+
+    <update id="markUnknown">
+        UPDATE agent_inbox SET delivery_state='unknown'
+        WHERE run_id=#{run} AND task_id=#{task} AND session_ref=#{session} AND delivery_state='pending'
+    </update>
+
+    <insert id="recordQuestion">
+        INSERT INTO agent_question(id,run_id,task_id,attempt_id,source_event_id,session_ref,body)
+        VALUES(#{id},#{run},#{task},#{attempt},#{event},#{session},#{text})
+    </insert>
+
+    <insert id="recordMessage">
+        INSERT INTO chat_message(id,run_id,message_type,actor_task_id,source_event_id,body,in_reply_to_inbox_id)
+        VALUES(#{id},#{run},'message',#{task},#{event},#{text},#{reply})
+    </insert>
+</mapper>

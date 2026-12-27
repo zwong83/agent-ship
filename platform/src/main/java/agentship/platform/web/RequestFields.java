@@ -1,5 +1,6 @@
 package agentship.platform.web;
 
+import agentship.platform.web.exception.ApiException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.security.MessageDigest;
@@ -14,22 +15,22 @@ public final class RequestFields {
     private RequestFields() {}
     public static String text(JsonNode body,String field,int maximum) {
         JsonNode value=body==null?null:body.get(field);
-        if(value==null || !value.isTextual() || value.textValue().isBlank() || value.textValue().length()>maximum || value.textValue().indexOf(0)>=0) throw ApiProblem.invalid();
+        if(value==null || !value.isTextual() || value.textValue().isBlank() || value.textValue().length()>maximum || value.textValue().indexOf(0)>=0) throw ApiException.invalid();
         return value.textValue();
     }
     public static UUID id(JsonNode body,String field) {
         String value=text(body,field,36);
-        try { UUID id=UUID.fromString(value); if(!id.toString().equalsIgnoreCase(value)) throw ApiProblem.invalid(); return id; }
-        catch(IllegalArgumentException invalid) { throw ApiProblem.invalid(); }
+        try { UUID id=UUID.fromString(value); if(!id.toString().equalsIgnoreCase(value)) throw ApiException.invalid(); return id; }
+        catch(IllegalArgumentException invalid) { throw ApiException.invalid(); }
     }
     public static long number(JsonNode body,String field,long minimum,long maximum) {
         JsonNode value=body==null?null:body.get(field);
-        if(value==null || !value.isIntegralNumber() || !value.canConvertToLong() || value.longValue()<minimum || value.longValue()>maximum) throw ApiProblem.invalid();
+        if(value==null || !value.isIntegralNumber() || !value.canConvertToLong() || value.longValue()<minimum || value.longValue()>maximum) throw ApiException.invalid();
         return value.longValue();
     }
     public static Instant instant(JsonNode body,String field) {
         try { return Instant.parse(text(body,field,64)); }
-        catch(java.time.format.DateTimeParseException invalid) { throw ApiProblem.invalid(); }
+        catch(java.time.format.DateTimeParseException invalid) { throw ApiException.invalid(); }
     }
     public static String json(ObjectMapper mapper,Object value) {
         try { return mapper.writeValueAsString(value); }
@@ -44,5 +45,5 @@ public final class RequestFields {
         if(node.isArray()) { List<Object> values=new ArrayList<>(); node.forEach(item->values.add(canonical(item))); return values; }
         return node;
     }
-    public static ApiProblem conflict(String code,String message) { return new ApiProblem(409,code,message); }
+    public static ApiException conflict(String code,String message) { return new ApiException(409,code,message); }
 }

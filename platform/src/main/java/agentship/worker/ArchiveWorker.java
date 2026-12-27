@@ -15,8 +15,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,11 +30,11 @@ final class ArchiveWorker implements AutoCloseable {
             "local-git:([0-9a-f-]{36})/([0-9a-f-]{36})/([0-9a-f-]{36})@([0-9a-f]{40}|[0-9a-f]{64}):(.+)");
     private final Path state;
     private final GitProvider provider;
-    private final GitWorker.PlatformApi api;
+    private final WorkerPlatformClient api;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy = new AtomicBoolean();
 
-    ArchiveWorker(Path state, GitProvider provider, GitWorker.PlatformApi api) {
+    ArchiveWorker(Path state, GitProvider provider, WorkerPlatformClient api) {
         this.state = state;
         this.provider = provider;
         this.api = api;
@@ -46,7 +46,7 @@ final class ArchiveWorker implements AutoCloseable {
             executor.submit(() -> {
                 try {
                     JsonNode data = api.post(ENDPOINT + "poll", Map.of(), null).get("job");
-                    if (data != null) process(new Job(data));
+                    if (data != null) process(new ArchiveJobRecord(data));
                 } catch (Exception ignored) {
                     // The platform keeps the scoped lease and write intent for recovery.
                 } finally { busy.set(false); }
@@ -56,7 +56,7 @@ final class ArchiveWorker implements AutoCloseable {
         }
     }
 
-    private void process(Job job) throws Exception {
+    private void process(ArchiveJobRecord job) throws Exception {
         String export = job.data().path("exportCommit").asText();
         boolean mayHaveWritten = !export.isBlank();
         try {
@@ -79,7 +79,7 @@ final class ArchiveWorker implements AutoCloseable {
                 Instant expires = Instant.parse(permission.path("expiresAt").asText());
                 String prior = observed(job, remote);
                 if (!prior.isEmpty()) {
-                    if (!prior.equals(export)) throw new RefConflict();
+                    if (!prior.equals(export)) throw new RefConflictException();
                 } else {
                     if (!expires.isAfter(Instant.now())) { report(job, "unknown", "ARCHIVE_RESULT_UNKNOWN", null); return; }
                     // Git rejects existing tags without a force refspec.
@@ -87,11 +87,11 @@ final class ArchiveWorker implements AutoCloseable {
                 }
             }
             reconcile(job, remote, export);
-        } catch (RefConflict conflict) {
+        } catch (RefConflictException conflict) {
             report(job, "failed", "ARCHIVE_TAG_CONFLICT", null);
-        } catch (PrivateFile privateFile) {
+        } catch (PrivateFileException privateFile) {
             report(job, "failed", "ARCHIVE_PRIVATE_FILE", null);
-        } catch (PlatformRejection rejection) {
+        } catch (PlatformRejectionException rejection) {
             if (rejection.status == 403) report(job, "failed", "ARCHIVE_GRANT_REQUIRED", null);
         } catch (Exception unavailable) {
             // A failed push response is not proof that the tag was not created.
@@ -100,14 +100,14 @@ final class ArchiveWorker implements AutoCloseable {
         }
     }
 
-    private void reconcile(Job job, String remote, String export) throws Exception {
+    private void reconcile(ArchiveJobRecord job, String remote, String export) throws Exception {
         String observed = observed(job, remote);
         if (observed.equals(export)) report(job, "succeeded", null, export);
         else if (observed.isEmpty()) report(job, "unknown", "ARCHIVE_RESULT_UNKNOWN", null);
-        else throw new RefConflict();
+        else throw new RefConflictException();
     }
 
-    private String target(Job job) throws Exception {
+    private String target(ArchiveJobRecord job) throws Exception {
         String name = job.data().path("repositoryName").asText();
         var repository = provider.findRepository(name, uuid(job.data().path("requirementId").asText()), false);
         if (repository == null || !repository.repositoryId().equals(job.data().path("repositoryId").asText())) throw new IOException("Archive repository mismatch");
@@ -116,7 +116,7 @@ final class ArchiveWorker implements AutoCloseable {
         throw new IOException("Archive provider mismatch");
     }
 
-    private Path source(Job job) throws Exception {
+    private Path source(ArchiveJobRecord job) throws Exception {
         var data = job.data();
         var match = SOURCE.matcher(data.path("sourceRef").asText());
         if (!match.matches() || !job.run().equals(match.group(1)) || !job.sourceCommit().equals(match.group(4))) throw new IOException("Invalid archive source");
@@ -136,17 +136,17 @@ final class ArchiveWorker implements AutoCloseable {
         return workspace;
     }
 
-    private String snapshot(Job job, Path workspace) throws Exception {
+    private String snapshot(ArchiveJobRecord job, Path workspace) throws Exception {
         git(job, workspace, 6, null, "merge-base", "--is-ancestor", job.base(), job.sourceCommit());
         String changed = new String(git(job, workspace, 8, null, "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv",
                 job.base(), job.sourceCommit(), "--"), StandardCharsets.UTF_8);
-        for (String path : changed.split("\u0000")) if (!path.isEmpty() && forbidden(path)) throw new PrivateFile();
+        for (String path : changed.split("\u0000")) if (!path.isEmpty() && forbidden(path)) throw new PrivateFileException();
         String tree = sha(text(git(job, workspace, 6, null, "rev-parse", "--verify", job.sourceCommit() + "^{tree}")));
         return sha(text(git(job, workspace, 6, null, "commit-tree", tree, "-p", job.base(), "-m",
                 "AgentShip delivery " + job.id() + " from " + job.sourceCommit())));
     }
 
-    private Path transport(Job job, Path workspace, String export) throws Exception {
+    private Path transport(ArchiveJobRecord job, Path workspace, String export) throws Exception {
         Path directory = AgentWorkspace.directory(AgentWorkspace.directory(state, "archive-git"), job.id());
         if (!Files.isRegularFile(directory.resolve("HEAD"), LinkOption.NOFOLLOW_LINKS)) {
             git(job, directory, 6, null, "init", "--bare", "--template=");
@@ -166,7 +166,7 @@ final class ArchiveWorker implements AutoCloseable {
         return false;
     }
 
-    private String observed(Job job, String remote) throws Exception {
+    private String observed(ArchiveJobRecord job, String remote) throws Exception {
         String result = text(git(job, state, 10, remote, "ls-remote", "--refs", remote, job.ref()));
         if (result.isEmpty()) return "";
         String[] fields = result.split("\\s+");
@@ -174,7 +174,7 @@ final class ArchiveWorker implements AutoCloseable {
         return sha(fields[0]);
     }
 
-    private void report(Job job, String state, String reason, String observed) throws Exception {
+    private void report(ArchiveJobRecord job, String state, String reason, String observed) throws Exception {
         Map<String,Object> result = new java.util.LinkedHashMap<>();
         result.put("artifactId", job.id()); result.put("epoch", job.epoch()); result.put("state", state);
         if (reason != null) result.put("reasonCode", reason);
@@ -182,7 +182,7 @@ final class ArchiveWorker implements AutoCloseable {
         api.post(ENDPOINT + "result", result, null);
     }
 
-    private byte[] git(Job job, Path directory, int seconds, String remote, String... args) throws Exception {
+    private byte[] git(ArchiveJobRecord job, Path directory, int seconds, String remote, String... args) throws Exception {
         if (!job.deadline().isAfter(Instant.now()) || Thread.currentThread().isInterrupted()) throw new IOException("Archive lease expired");
         List<String> command = new ArrayList<>(List.of("git", "-c", "core.longpaths=true", "-C", directory.toString(), "-c", "core.hooksPath=/dev/null", "-c",
                 "commit.gpgSign=false", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "protocol.ext.allow=never"));
@@ -217,21 +217,13 @@ final class ArchiveWorker implements AutoCloseable {
     }
 
     private static String text(byte[] bytes) { return new String(bytes, StandardCharsets.UTF_8).strip(); }
-    private static String uuid(String value) { return UUID.fromString(value).toString(); }
-    private static String sha(String value) throws IOException {
+    static String uuid(String value) { return UUID.fromString(value).toString(); }
+    static String sha(String value) throws IOException {
         if (!value.matches("[0-9a-f]{40}|[0-9a-f]{64}")) throw new IOException("Invalid archive commit");
         return value;
     }
-    private record Job(JsonNode data, String id, String run, long epoch, String ref, String base, String sourceCommit,
-            Instant deadline, Instant approved) {
-        Job(JsonNode data) throws IOException {
-            this(data, uuid(data.path("artifactId").asText()), uuid(data.path("runId").asText()), data.path("epoch").asLong(),
-                    data.path("ref").asText(), sha(data.path("baseCommit").asText()), sha(data.path("sourceCommit").asText()),
-                    Instant.parse(data.path("deadlineAt").asText()), Instant.parse(data.path("approvedAt").asText()));
-            if (epoch < 1 || !ref.equals("refs/tags/agentship/" + run + "/" + id)) throw new IOException("Invalid archive scope");
-        }
-    }
-    private static final class RefConflict extends IOException {}
-    private static final class PrivateFile extends IOException {}
+
+    private static final class RefConflictException extends IOException {}
+    private static final class PrivateFileException extends IOException {}
     @Override public void close() { executor.shutdownNow(); }
 }

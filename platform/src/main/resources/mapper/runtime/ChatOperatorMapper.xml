@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.ChatOperatorMapper">
+
+    <sql id="CLEAR_HOLDER">
+        holder_account_id=NULL,holder_session_id=NULL,holder_tab_id=NULL,heartbeat_until=NULL,grace_until=NULL
+    </sql>
+
+    <select id="acquire" resultType="agentship.platform.runtime.model.record.ChatLeaseRecord" affectData="true" flushCache="true">
+        INSERT INTO chat_lease(run_id,epoch,holder_account_id,holder_session_id,holder_tab_id,heartbeat_until,grace_until)
+        VALUES(#{run},1,#{actor},#{session},#{tab},statement_timestamp()+interval '30 seconds',
+            statement_timestamp()+interval '5 minutes 30 seconds')
+        ON CONFLICT(run_id) DO UPDATE SET
+            epoch=CASE WHEN chat_lease.holder_account_id=#{actor} AND chat_lease.holder_session_id=#{session}
+                AND chat_lease.holder_tab_id=#{tab} AND chat_lease.grace_until&gt;statement_timestamp()
+                THEN chat_lease.epoch ELSE chat_lease.epoch+1 END,
+            holder_account_id=#{actor},holder_session_id=#{session},holder_tab_id=#{tab},
+            heartbeat_until=EXCLUDED.heartbeat_until,grace_until=EXCLUDED.grace_until
+        WHERE chat_lease.holder_account_id IS NULL OR chat_lease.grace_until&lt;=statement_timestamp()
+            OR (chat_lease.holder_account_id=#{actor} AND chat_lease.holder_session_id=#{session} AND chat_lease.holder_tab_id=#{tab})
+            OR NOT active_browser_session(chat_lease.holder_account_id,chat_lease.holder_session_id)
+            OR NOT can_chat(#{run},chat_lease.holder_account_id)
+        RETURNING epoch,heartbeat_until
+    </select>
+
+    <select id="holderName" resultType="String">
+        SELECT a.display_name FROM chat_lease l JOIN account a ON a.id=l.holder_account_id
+        WHERE l.run_id=#{run} AND active_browser_session(l.holder_account_id,l.holder_session_id)
+            AND can_chat(l.run_id,l.holder_account_id)
+    </select>
+
+    <update id="release">
+        UPDATE chat_lease SET
+        <include refid="CLEAR_HOLDER"/>
+        WHERE run_id=#{run} AND holder_account_id=#{actor} AND holder_session_id=#{session}
+          AND holder_tab_id=#{tab} AND epoch=#{epoch}
+    </update>
+
+    <select id="renew" resultType="agentship.platform.runtime.model.record.ChatLeaseRecord" affectData="true" flushCache="true">
+        UPDATE chat_lease SET heartbeat_until=statement_timestamp()+interval '30 seconds',
+            grace_until=statement_timestamp()+interval '5 minutes 30 seconds'
+        WHERE run_id=#{run} AND holder_account_id=#{actor} AND holder_session_id=#{session}
+            AND holder_tab_id=#{tab} AND epoch=#{epoch} AND grace_until&gt;statement_timestamp()
+            AND active_browser_session(#{actor},#{session})
+        RETURNING epoch,heartbeat_until
+    </select>
+
+    <select id="lockLease" resultType="java.util.LinkedHashMap">
+        SELECT run_id FROM chat_lease WHERE run_id=#{run} FOR UPDATE
+    </select>
+
+    <select id="hasActiveLease" resultType="Boolean">
+        SELECT holds_active_chat(#{run},#{actor},#{session},#{tab},#{epoch})
+    </select>
+
+    <select id="canChat" resultType="Boolean">
+        SELECT can_chat(#{run},#{actor})
+    </select>
+
+    <select id="isInitiator" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM run WHERE id=#{run} AND initiator_id=#{actor})
+    </select>
+
+    <select id="targets" resultType="agentship.platform.runtime.model.record.CheckTargetRecord">
+        SELECT n.node_id,n.name,c.current_wave,c.state,c.automatic_repair_count,c.manual_repair_count,w.automatic_repair_limit
+        FROM check_cycle c JOIN run r ON r.id=c.run_id
+        JOIN workflow_check w ON (w.workflow_id,w.workflow_version,w.check_node_id)
+            =(c.workflow_id,c.workflow_version,c.check_node_id)
+        JOIN workflow_node n ON (n.workflow_id,n.workflow_version,n.node_id)=(c.workflow_id,c.workflow_version,c.check_node_id)
+        WHERE c.run_id=#{run} AND r.finished_at IS NULL AND c.state IN ('limit_reached','unresolved')
+            AND check_action_is_available(c.run_id,c.check_node_id,c.state) ORDER BY n.name,n.node_id
+    </select>
+
+    <select id="checkWave" resultType="Long">
+        SELECT current_wave FROM check_cycle WHERE run_id=#{run} AND check_node_id=#{check}
+    </select>
+
+    <select id="guests" resultType="agentship.platform.runtime.model.record.ChatGuestRecord">
+        SELECT a.id,a.username,a.display_name FROM run_permission p JOIN account a ON a.id=p.account_id
+        WHERE p.run_id=#{run} AND p.capability='chat' AND p.revoked_at IS NULL
+            AND (p.expires_at IS NULL OR p.expires_at&gt;statement_timestamp()) ORDER BY a.username_key
+    </select>
+
+    <select id="activeAccount" resultType="java.util.UUID">
+        SELECT id FROM account WHERE username_key=#{name} AND status='active'
+    </select>
+
+    <select id="isDeputy" resultType="Boolean">
+        SELECT EXISTS(SELECT 1 FROM configuration_deputy WHERE configuration_id=#{requirement}
+            AND account_id=#{target} AND revoked_at IS NULL)
+    </select>
+
+    <insert id="grant">
+        INSERT INTO run_permission(run_id,account_id,capability,granted_by) VALUES(#{run},#{target},'chat',#{actor})
+        ON CONFLICT(run_id,account_id,capability) DO UPDATE SET granted_by=#{actor},
+            granted_at=statement_timestamp(),revoked_at=NULL,expires_at=NULL
+    </insert>
+
+    <update id="revoke">
+        UPDATE run_permission SET revoked_at=statement_timestamp()
+        WHERE run_id=#{run} AND account_id=#{target} AND capability='chat' AND revoked_at IS NULL
+    </update>
+
+    <update id="releaseGuest">
+        UPDATE chat_lease SET
+        <include refid="CLEAR_HOLDER"/>
+        WHERE run_id=#{run} AND holder_account_id=#{target}
+    </update>
+
+    <insert id="reserve">
+        INSERT INTO command_receipt(actor_kind,actor_account_id,scope,request_key,request_digest)
+        VALUES('account',#{actor},#{scope},#{key},#{digest}) ON CONFLICT(actor_kind,actor_id,scope,request_key) DO NOTHING
+    </insert>
+
+    <select id="receipt" resultType="java.util.LinkedHashMap">
+        SELECT request_digest,result_id FROM command_receipt
+        WHERE actor_kind='account' AND actor_id=#{actor} AND scope=#{scope} AND request_key=#{key}
+    </select>
+
+    <insert id="audit">
+        INSERT INTO audit_event(id,request_id,actor_account_id,run_id,target_kind,target_id,action,outcome)
+        VALUES(#{id},#{request},#{actor},#{run},#{kind},#{target},#{action},'accepted')
+    </insert>
+
+    <update id="accept">
+        UPDATE command_receipt SET result_kind='audit_event',result_id=#{receipt},accepted_at=statement_timestamp()
+        WHERE actor_kind='account' AND actor_id=#{actor} AND scope=#{scope} AND request_key=#{key}
+    </update>
+</mapper>

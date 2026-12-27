@@ -3,8 +3,8 @@ package agentship.worker;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -28,18 +28,18 @@ final class LocalGitProvider implements GitProvider {
         String key=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(name.getBytes(StandardCharsets.UTF_8)));
         return root.resolve(key+".git");
     }
-    public Repository findRepository(String name,String requirementId,boolean requireMarker) throws Exception {
+    public GitRepositoryRecord findRepository(String name,String requirementId,boolean requireMarker) throws Exception {
         Path path=path(name);
         if(!Files.exists(path,LinkOption.NOFOLLOW_LINKS)) return null;
-        if(Files.isSymbolicLink(path) || !Files.isDirectory(path)) throw new Failure("REPOSITORY_CONFLICT",false);
+        if(Files.isSymbolicLink(path) || !Files.isDirectory(path)) throw new ProviderException("REPOSITORY_CONFLICT",false);
         String marker=git(path,List.of("config","--local","--get","agentship.requirement"),null,false).trim();
-        if(!marker.equals(requirementId)) throw new Failure("REPOSITORY_CONFLICT",false);
+        if(!marker.equals(requirementId)) throw new ProviderException("REPOSITORY_CONFLICT",false);
         String branch=git(path,List.of("symbolic-ref","--short","HEAD"),null,true).trim();
-        return new Repository(mode,mode+":"+name,name,branch);
+        return new GitRepositoryRecord(mode,mode+":"+name,name,branch);
     }
     public void createRepository(String name,String requirementId,WriteGuard guard) throws Exception {
         Path path=path(name);
-        if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)) throw new Failure("REPOSITORY_CONFLICT",false);
+        if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)) throw new ProviderException("REPOSITORY_CONFLICT",false);
         guard.check();
         Files.createDirectory(path, WorkerFiles.permissions(path, true));
         git(path,List.of("init","--bare","--initial-branch=main","--template="),null,true);
@@ -49,22 +49,22 @@ final class LocalGitProvider implements GitProvider {
         String commit=git(path,List.of("commit-tree",tree,"-m","AgentShip development repository"),"",true).trim();
         git(path,List.of("update-ref","refs/heads/main",commit,"0000000000000000000000000000000000000000"),null,true);
     }
-    public String reference(Repository repository,String branch) throws Exception {
+    public String reference(GitRepositoryRecord repository,String branch) throws Exception {
         validateBranch(branch);
         String commit=git(path(repository.displayName()),List.of("rev-parse","--verify","refs/heads/"+branch),null,false).trim();
         return commit.matches("[0-9a-f]{40,64}")?commit:null;
     }
-    public void createReference(Repository repository,String branch,String commit,WriteGuard guard) throws Exception {
+    public void createReference(GitRepositoryRecord repository,String branch,String commit,WriteGuard guard) throws Exception {
         validateBranch(branch);
-        if(!commit.matches("[0-9a-f]{40,64}")) throw new Failure("INVALID_GIT_EVIDENCE",false);
+        if(!commit.matches("[0-9a-f]{40,64}")) throw new ProviderException("INVALID_GIT_EVIDENCE",false);
         guard.check();
         git(path(repository.displayName()),List.of("update-ref","refs/heads/"+branch,commit,"0".repeat(commit.length())),null,true);
     }
-    static void validateBranch(String branch) throws Failure {
+    static void validateBranch(String branch) throws ProviderException {
         if(branch==null || branch.isBlank() || branch.length()>240 || branch.startsWith("-") || branch.startsWith("/")
                 || branch.endsWith("/") || branch.endsWith(".") || branch.contains("..") || branch.contains("@{")
                 || branch.contains("//") || branch.matches(".*[\\x00-\\x20~^:?*\\[\\]\\\\].*") || branch.endsWith(".lock"))
-            throw new Failure("INVALID_GIT_REFERENCE",false);
+            throw new ProviderException("INVALID_GIT_REFERENCE",false);
     }
     private String git(Path repository,List<String> arguments,String input,boolean required) throws Exception {
         List<String> command=new ArrayList<>(List.of("git","-c","core.longpaths=true","-C",repository.toString(),"--git-dir=.")); command.addAll(arguments);
@@ -77,9 +77,9 @@ final class LocalGitProvider implements GitProvider {
         try {
             if(input!=null) process.getOutputStream().write(input.getBytes(StandardCharsets.UTF_8));
             process.getOutputStream().close();
-            if(!process.waitFor(8,TimeUnit.SECONDS)) { process.destroyForcibly(); throw new Failure("GIT_TIMEOUT",true); }
+            if(!process.waitFor(8,TimeUnit.SECONDS)) { process.destroyForcibly(); throw new ProviderException("GIT_TIMEOUT",true); }
             byte[] output=process.getInputStream().readNBytes(8192);
-            if(required && process.exitValue()!=0) throw new Failure("GIT_OPERATION_FAILED",false);
+            if(required && process.exitValue()!=0) throw new ProviderException("GIT_OPERATION_FAILED",false);
             return process.exitValue()==0?new String(output,StandardCharsets.UTF_8):"";
         } finally { if(process.isAlive()) process.destroyForcibly(); }
     }

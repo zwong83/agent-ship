@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.device.infrastructure.mapper.DeviceMapper">
+
+    <insert id="issuePairing">
+        INSERT INTO device_pairing(id,account_id,session_id,code_digest,paired_origin,expires_at)
+        VALUES(#{id},#{actor},#{session},#{digest},#{origin},#{expires})
+    </insert>
+
+    <insert id="issueChallenge">
+        INSERT INTO device_challenge(id,account_id,session_id,nonce,platform_origin,expires_at)
+        VALUES(#{id},#{actor},#{session},#{nonce},#{origin},#{expires})
+    </insert>
+
+    <select id="devices" resultType="java.util.UUID">
+        SELECT id FROM device WHERE account_id=#{actor} AND revoked_at IS NULL ORDER BY display_name,id
+    </select>
+
+    <select id="status" resultType="agentship.platform.device.model.record.DeviceStatusRecord">
+        SELECT id,display_name,mode,codex_status,last_seen_at,
+               revoked_at IS NULL AND last_seen_at &gt; statement_timestamp()-interval '30 seconds' AS online
+        FROM device WHERE id=#{id}
+    </select>
+
+    <select id="lockPairing" resultType="agentship.platform.device.model.record.PairingLookupRecord">
+        SELECT id,account_id,session_id,paired_origin,expires_at,consumed_at FROM device_pairing
+        WHERE code_digest=#{digest} FOR UPDATE
+    </select>
+
+    <insert id="insertDevice">
+        INSERT INTO device(id,account_id,display_name,mode,protocol_version,paired_origin,token_digest,proof_public_key,codex_status,last_seen_at)
+        VALUES(#{id},#{actor},#{name},#{mode},'1',#{origin},#{digest},#{publicKey},#{status},NULL)
+    </insert>
+
+    <update id="consumePairing">
+        UPDATE device_pairing SET consumed_at=statement_timestamp() WHERE id=#{id}
+    </update>
+
+    <select id="lockChallenge" resultType="agentship.platform.device.model.record.DeviceChallengeRecord">
+        SELECT nonce,expires_at,consumed_at FROM device_challenge
+        WHERE id=#{id} AND account_id=#{actor} AND session_id=#{session} AND platform_origin=#{origin} FOR UPDATE
+    </select>
+
+    <select id="lockDevice" resultType="agentship.platform.device.model.record.DeviceProofRecord">
+        SELECT mode,proof_public_key,codex_status,last_seen_at FROM device
+        WHERE id=#{id} AND account_id=#{actor} AND paired_origin=#{origin} AND revoked_at IS NULL FOR UPDATE
+    </select>
+
+    <update id="consumeChallenge">
+        UPDATE device_challenge SET consumed_at=statement_timestamp() WHERE id=#{id}
+    </update>
+
+    <select id="lockIssuance" resultType="map">
+        SELECT pg_advisory_xact_lock(hashtextextended(#{scope},0))
+    </select>
+
+    <select id="countIssued" resultType="Long">
+        SELECT count(*) FROM
+        <choose>
+            <when test="pairing">device_pairing</when>
+            <otherwise>device_challenge</otherwise>
+        </choose>
+        WHERE account_id=#{actor} AND expires_at &gt; statement_timestamp()
+    </select>
+
+    <select id="session" resultType="java.util.UUID">
+        SELECT s.id FROM account_session s JOIN account a ON a.id=s.account_id
+        WHERE s.id=#{session} AND s.account_id=#{actor} AND a.status='active'
+          AND s.revoked_at IS NULL AND s.expires_at&gt;statement_timestamp()
+        FOR SHARE OF s,a
+    </select>
+
+    <insert id="audit">
+        INSERT INTO audit_event(id,request_id,actor_account_id,target_kind,target_id,action,outcome)
+        VALUES(#{id},#{request},#{actor},'device',#{target},#{action},'accepted')
+    </insert>
+</mapper>

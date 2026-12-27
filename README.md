@@ -4,7 +4,7 @@ AgentShip 是在发起电脑上执行的交付工作台。它把需求、流程�
 
 ## 当前平台
 
-React + TypeScript 工作台由 Java 21 Spring Boot 同源提供。PostgreSQL 通过 Flyway 初始化。可注册并验证邮箱与手机号、登录、查看本人资料，以及创建和管理需求、流程与 Agent 的主副负责人。
+React + TypeScript 工作台由 Java 21 Spring Boot 同源提供。平台通过 MyBatis Mapper 访问 PostgreSQL，Flyway 负责初始化和升级数据库。可注册并验证邮箱与手机号、登录、查看本人资料，以及创建和管理需求、流程与 Agent 的主副负责人。
 
 页面采用深海蓝与青绿色的交付控制台风格，支持手机布局。AgentShip 的舰船与协作节点 Logo 位于 [agentship-mark.svg](frontend/public/agentship-mark.svg)，同时用于页面品牌与浏览器页签。
 

@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.RepairMapper">
+
+    <sql id="ACTIVE_ROUNDS">
+        SELECT r.check_node_id,r.round_number FROM repair_round r JOIN check_cycle c
+          ON (r.run_id,r.check_node_id,r.triggering_wave)=(c.run_id,c.check_node_id,c.current_wave)
+        WHERE r.run_id=#{run} AND c.state='repair' AND r.state IN ('queued','running') ORDER BY r.check_node_id
+    </sql>
+
+    <sql id="REPAIR_SUBTREE">
+        WITH RECURSIVE subtree(node_id) AS (
+            SELECT node_id FROM workflow_route_node
+            WHERE (workflow_id,workflow_version,check_node_id,outcome)=(#{workflow},#{version},#{check},'repair')
+            UNION
+            SELECT m.node_id FROM workflow_route_node m JOIN subtree p ON m.check_node_id=p.node_id
+            WHERE (m.workflow_id,m.workflow_version)=(#{workflow},#{version})
+        )
+    </sql>
+
+    <select id="eligibleChecks" resultType="java.util.LinkedHashMap">
+        SELECT c.check_node_id,c.current_wave,c.automatic_repair_count,w.automatic_repair_limit
+        FROM check_cycle c JOIN workflow_check w USING (workflow_id,workflow_version,check_node_id)
+        WHERE c.run_id=#{run} AND c.state='repair' AND NOT EXISTS (
+            SELECT 1 FROM repair_round rr
+            WHERE (rr.run_id,rr.check_node_id,rr.triggering_wave)=(c.run_id,c.check_node_id,c.current_wave))
+        ORDER BY c.check_node_id
+    </select>
+
+    <update id="limitReached">
+        UPDATE check_cycle SET state='limit_reached' WHERE run_id=#{run} AND check_node_id=#{check}
+    </update>
+
+    <select id="recheckSource" resultType="Integer">
+        SELECT w.recheck_of_round FROM check_wave w JOIN check_cycle c
+          ON (c.run_id,c.check_node_id,c.current_wave)=(w.run_id,w.check_node_id,w.wave)
+        WHERE w.run_id=#{run} AND w.check_node_id=#{check}
+    </select>
+
+    <update id="stopRun">
+        UPDATE run SET state='stopped',reason_code='RUN_STOPPED_BY_OPERATOR',finished_at=statement_timestamp(),
+            state_version=state_version+1 WHERE id=#{run} AND finished_at IS NULL
+    </update>
+
+    <update id="stopCycle">
+        UPDATE check_cycle SET state='stopped' WHERE run_id=#{run} AND state&lt;&gt;'pass'
+    </update>
+
+    <update id="stopRound">
+        UPDATE repair_round SET state='stopped' WHERE run_id=#{run} AND state IN ('queued','running')
+    </update>
+
+    <update id="stopExecution">
+        UPDATE node_execution e SET state='stopped' WHERE e.run_id=#{run} AND e.state NOT IN ('complete','skipped','stopped')
+        AND e.wave=(SELECT max(x.wave) FROM node_execution x WHERE (x.run_id,x.node_id)=(e.run_id,e.node_id))
+    </update>
+
+    <update id="cancelAttempts">
+        UPDATE task_attempt a SET state='canceled' FROM role_task t
+        WHERE a.task_id=t.id AND t.run_id=#{run} AND a.attempt_number=t.current_attempt
+          AND a.state IN ('queued','leased','running','waiting_reply','needs_attention')
+    </update>
+
+    <select id="actionAvailable" resultType="Boolean">
+        SELECT check_action_is_available(#{run},#{check},#{state})
+    </select>
+
+    <update id="startRound">
+        WITH updated AS (
+            UPDATE check_cycle c SET state='repair',
+                automatic_repair_count=c.automatic_repair_count+CASE WHEN #{manual} THEN 0 ELSE 1 END,
+                manual_repair_count=c.manual_repair_count+CASE WHEN #{manual} THEN 1 ELSE 0 END
+            FROM workflow_check w,check_wave wave
+            WHERE c.run_id=#{run} AND c.check_node_id=#{check}
+              AND (w.workflow_id,w.workflow_version,w.check_node_id)=(c.workflow_id,c.workflow_version,c.check_node_id)
+              AND (wave.run_id,wave.check_node_id,wave.wave)=(c.run_id,c.check_node_id,c.current_wave)
+              AND wave.outcome='repair'
+              AND (#{manual} AND c.state='limit_reached' OR NOT #{manual} AND c.state='repair'
+                   AND c.automatic_repair_count&lt;w.automatic_repair_limit)
+              AND NOT EXISTS (SELECT 1 FROM repair_round rr
+                  WHERE (rr.run_id,rr.check_node_id,rr.triggering_wave)=(c.run_id,c.check_node_id,c.current_wave))
+            RETURNING c.run_id,c.check_node_id,c.current_wave,c.automatic_repair_count+c.manual_repair_count AS round_number
+        )
+        INSERT INTO repair_round(run_id,check_node_id,round_number,triggering_wave,kind,authorized_by,state)
+        SELECT run_id,check_node_id,round_number,current_wave,#{kind},#{actor},'queued' FROM updated
+    </update>
+
+    <select id="usedRoute" resultType="java.util.LinkedHashMap">
+        <include refid="REPAIR_SUBTREE"/>
+        SELECT latest.node_id,latest.wave,n.kind FROM (
+            SELECT DISTINCT ON (e.node_id) e.node_id,e.wave,e.state
+            FROM node_execution e JOIN subtree m ON e.node_id=m.node_id
+            WHERE e.run_id=#{run} ORDER BY e.node_id,e.wave DESC
+        ) latest JOIN workflow_node n ON (n.workflow_id,n.workflow_version,n.node_id)=(#{workflow},#{version},latest.node_id)
+        WHERE latest.state&lt;&gt;'blocked' ORDER BY latest.node_id
+    </select>
+
+    <select id="activeRounds" resultType="java.util.LinkedHashMap">
+        <include refid="ACTIVE_ROUNDS"/>
+    </select>
+
+    <update id="finishRound">
+        UPDATE repair_round SET state='complete' WHERE run_id=#{run} AND check_node_id=#{check} AND round_number=#{round}
+    </update>
+
+    <update id="markClaimed">
+        WITH RECURSIVE ancestors(check_node_id,outcome) AS (
+            SELECT check_node_id,outcome FROM workflow_route_node
+            WHERE (workflow_id,workflow_version,node_id)=(#{workflow},#{version},#{check})
+            UNION
+            SELECT m.check_node_id,m.outcome FROM workflow_route_node m JOIN ancestors a ON m.node_id=a.check_node_id
+            WHERE (m.workflow_id,m.workflow_version)=(#{workflow},#{version})
+        )
+        UPDATE repair_round r SET state='running' FROM check_cycle c,ancestors a
+        WHERE (r.run_id,r.check_node_id,r.triggering_wave)=(c.run_id,c.check_node_id,c.current_wave)
+          AND r.run_id=#{run} AND r.state='queued' AND c.state='repair'
+          AND r.check_node_id=a.check_node_id AND a.outcome='repair'
+    </update>
+
+    <select id="nextWave" resultType="Integer">
+        SELECT current_wave+1 FROM check_cycle WHERE run_id=#{run} AND check_node_id=#{check}
+    </select>
+
+    <insert id="newExecution">
+        INSERT INTO node_execution(id,run_id,workflow_id,workflow_version,node_id,wave,requirement_revision,state)
+        VALUES(#{id},#{run},#{workflow},#{version},#{check},#{wave},#{revision},#{state})
+    </insert>
+
+    <insert id="pendingCycle">
+        INSERT INTO check_cycle(run_id,workflow_id,workflow_version,check_node_id,current_wave,state)
+        VALUES(#{run},#{workflow},#{version},#{check},#{wave},'pending')
+        ON CONFLICT(run_id,check_node_id) DO UPDATE SET current_wave=#{wave},state='pending'
+    </insert>
+
+    <insert id="pendingWave">
+        INSERT INTO check_wave(run_id,check_node_id,wave,requirement_revision,outcome,recheck_of_round)
+        VALUES(#{run},#{check},#{wave},#{revision},'pending',#{round})
+    </insert>
+</mapper>

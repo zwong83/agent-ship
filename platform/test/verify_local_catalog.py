@@ -15,4 +15,4 @@ with tempfile.TemporaryDirectory(prefix="agentship-catalog-") as scratch:
     classpath = os.pathsep.join([str(root / "target/classes"), str(work / "BOOT-INF/lib/*")])
     subprocess.run(["javac", "-cp", classpath, "-d", str(work), str(root / "test/LocalSkillCatalogCheck.java")], check=True)
     subprocess.run(["java", "-cp", classpath + os.pathsep + str(work),
-                    "agentship.platform.config.LocalSkillCatalogCheck", str(work / "fixtures")], check=True)
+                    "agentship.platform.catalog.controller.LocalSkillCatalogCheck", str(work / "fixtures")], check=True)

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="agentship.platform.runtime.infrastructure.mapper.GitStartGrantMapper">
+
+    <select id="run" resultType="java.util.LinkedHashMap">
+        SELECT r.*,p.display_name AS repository_name FROM run r LEFT JOIN repository p ON p.id=r.repository_id WHERE r.id=#{id}
+    </select>
+
+    <insert id="grant">
+        INSERT INTO run_external_grant(run_id,effect,target_key,approved_by,policy_ref,approved_at,expires_at)
+        VALUES(#{run},#{effect},#{target},#{actor},'run-start-git-v1',statement_timestamp(),statement_timestamp()+interval '24 hours')
+    </insert>
+</mapper>
