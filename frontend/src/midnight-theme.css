@@ -69,7 +69,7 @@
   .workspace-welcome, .flow-editor, .flow-inspector, .flow-map-shell, .launch-summary,
   .device-card, .run-card, .run-git, .run-facts > div, .run-chat, .chat-panel, .dashboard-empty,
   .agent-config-card, .flow-stage, .inspector-section, .node-settings-heading),
-.auth.futuristic-shell :is(.auth-intro, .auth-form),
+.auth.futuristic-shell .auth-intro,
 .fleet-dashboard :is(.fleet-space, .earth-empty), .auth-message-stack {
   color: var(--ink); background: var(--surface-fill); border-color: var(--panel-edge);
   box-shadow: var(--surface-shadow);
@@ -86,16 +86,12 @@
 }
 .futuristic-shell :is(.mission-hero h1 span, .dashboard-hero h1 span, .launch-rail h2 span),
 .auth .auth-story h1 span { color: var(--brand); text-shadow: 0 0 24px #53dce926; }
-.auth .auth-form::before {
-  background: linear-gradient(90deg, transparent, var(--brand), var(--violet), transparent);
-  box-shadow: 0 0 12px #53dce920;
-}
 .futuristic-shell :is(.flow-stage-header, .workspace-guide, .launch-rail, .editor-view-switch),
 .spatial-workflow-map .flow-map-heading { background: #101a2d; border-color: var(--line); box-shadow: none; }
 .futuristic-shell :is(.ship-dialog, .flow-confirm) { background: var(--surface-fill); border-color: var(--control-border); box-shadow: 0 24px 80px #000b; }
 .futuristic-shell .ship-dialog::backdrop { background: #030610cc; }
 .futuristic-shell .launch-dialog-main footer { background: #0b1220f5; border-color: var(--line); }
-.auth .password-checklist, .map-state-legend, .orbit-legend { background: #080f1d; border-color: var(--line); }
+.map-state-legend, .orbit-legend { background: #080f1d; border-color: var(--line); }
 
 /* Cyan actions, legible neutral controls and a single visible focus color. */
 button { background: var(--control-fill); color: var(--ink); border-color: var(--control-border); }
